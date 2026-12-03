@@ -20,7 +20,7 @@ often.
 |     0..10 | [`MerkleVerify`](hashing/merkle_verify.rs)                                                  |
 |    10..20 | [`MmrVerifyFromSecretInLeafIndexOnStack`](mmr/verify_from_secret_in_leaf_index_on_stack.rs) |
 |    20..30 | [`MmrVerifyFromSecretInSecretLeafIndex`](mmr/verify_from_secret_in_secret_leaf_index.rs)    |
-|    30..40 | [`VerifyFriAuthenticationPaths`](verifier/fri/verify_fri_authentication_paths.rs)           |
+|    30..40 | `VerifyFriAuthenticationPaths`, removed with the FRI verifier                               |
 |    40..50 | [`VerifyTableRows`](verifier/master_table/verify_table_rows.rs)                             |
 |    50..60 | [`Drop`](verifier/vm_proof_iter/drop.rs)                                                    |
 |    60..70 | [`MemCpy`](memory/memcpy.rs)                                                                |
@@ -74,3 +74,4 @@ often.
 |  640..650 | [`CheckKeccakTables`](hashing/keccak/tables.rs), [`KeccakHash`, `KeccakHashStaticSize`](hashing/keccak/hash.rs) |
 |  650..670 | [`MlDsa44VerifyExternalMu`](ml_dsa/verify.rs)                                               |
 |  670..680 | [`MlDsa44Mu`](ml_dsa/verify.rs)                                                             |
+|  680..700 | [`DeriveStirFromStark`, `StirVerify`](verifier/stir.rs)                                     |

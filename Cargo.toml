@@ -22,3 +22,10 @@ version = "9.0.0"
 path = "tasm-object-derive"
 
 [workspace.lints.rust]
+
+# Temporary: build against the `autoresearch/stir` branches of triton-vm and
+# twenty-first, cloned beside this repository. Replace with released versions
+# before merging.
+[patch.crates-io]
+triton-vm = { path = "../triton-vm/triton-vm" }
+twenty-first = { path = "../twenty-first/twenty-first" }

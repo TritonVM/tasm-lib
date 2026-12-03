@@ -2,9 +2,8 @@
 // repository to derive `TasmObject` on. These “fake” types are then used
 // to implement `TasmObject` for the actual type by forwarding function calls.
 
-use triton_vm::fri::AuthenticationStructure;
+use triton_vm::low_degree_test::stir::StirResponse;
 use triton_vm::prelude::*;
-use triton_vm::proof_item::FriResponse;
 
 use crate::prelude::*;
 use crate::twenty_first::prelude::MmrMembershipProof;
@@ -61,9 +60,9 @@ derive_tasm_object_for!(
 );
 
 derive_tasm_object_for!(
-    FriResponse using FakeFriResponse {
-        auth_structure: AuthenticationStructure,
-        revealed_leaves: Vec<XFieldElement>,
+    StirResponse using FakeStirResponse {
+        queried_leafs: Vec<Vec<XFieldElement>>,
+        auth_structure: Vec<Digest>,
     }
 );
 
