@@ -1,20 +1,19 @@
 //! The [STIR](Stir) low-degree test, verified in Triton assembly.
 //!
 //! [`DeriveStirFromStark`] puts the STIR parameters for a given padded height
-//! into memory, and [`StirVerify`] verifies a STIR proof. Together they accept
-//! the proofs that [`Stir::verify`] accepts. The snippet reads authentication
-//! paths from the non-deterministic digests, in the order produced by
-//! [`extract_nondeterministic_digests`], and polynomials that it checks at a
-//! random point from the secret input, as produced by
-//! [`nondeterministic_tokens`]. With honest non-determinism, the snippet
-//! accepts every proof that [`Stir::verify`] accepts, except with probability
-//! at most n/|F_ext| per full round, n being the size of the quotient set. It
-//! accepts a proof that [`Stir::verify`] rejects with probability at most
-//! 2n/|F_ext| per evaluation of Tip5 that the prover spends.
+//! into memory, and [`StirVerify`] verifies a STIR proof. The snippet reads
+//! authentication paths from the non-deterministic digests, and
+//! [`ProofHints`] from memory, both as produced by [`extract_nondeterminism`].
+//! With honest hints, it accepts exactly the proofs that [`Stir::verify`]
+//! accepts. It accepts a proof that [`Stir::verify`] rejects with probability
+//! at most (2n + 4m)/|F_ext| per evaluation of Tip5 that the prover spends,
+//! where n is the largest quotient set and m the largest number of revealed
+//! leaves of one round.
 
 use std::collections::HashMap;
 
 use itertools::Itertools;
+use triton_vm::arithmetic_domain::ArithmeticDomain;
 use triton_vm::low_degree_test::LowDegreeTest;
 use triton_vm::low_degree_test::stir::Postscript;
 use triton_vm::low_degree_test::stir::Stir;
@@ -27,12 +26,8 @@ use triton_vm::stark::LdtChoice;
 use twenty_first::math::polynomial::Polynomial;
 use twenty_first::prelude::MerkleTreeInclusionProof;
 
-use crate::arithmetic::xfe::mod_pow_u32::XfeModPowU32;
-use crate::field;
-use crate::hashing::algebraic_hasher::sample_indices::SampleIndices;
 use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
 use crate::hashing::algebraic_hasher::sample_scalars::SampleScalars;
-use crate::hashing::merkle_verify::MerkleVerify;
 use crate::library::StaticAllocation;
 use crate::memory::dyn_malloc::DynMalloc;
 use crate::prelude::*;
@@ -57,14 +52,19 @@ pub mod param {
     pub const FINAL_NUM_QUERIES: usize = 4;
     pub const FINAL_DEGREE: usize = 5;
     pub const NUM_ROUNDS: usize = 6;
-    /// Followed by one pair `(in-domain queries, out-of-domain queries)` per
-    /// full round.
-    pub const ROUNDS: usize = 7;
+    /// An upper bound on [`ProofHints::len`](super::ProofHints::len).
+    pub const MAX_HINTS_LEN: usize = 7;
+    /// Followed by one triple `(in-domain queries, out-of-domain queries,
+    /// size of the quotient set)` per full round.
+    pub const ROUNDS: usize = 8;
 }
 
 /// The parameters of `stir`, as [`DeriveStirFromStark`] writes them to memory.
 pub fn parameter_words(stir: &Stir) -> Vec<BFieldElement> {
     assert_eq!(FOLDING_FACTOR, stir.folding_factor());
+    // Every Merkle tree has height at least 1; see `StirVerify`'s `merkle_loop`.
+    let final_domain_len = stir.initial_domain().len() >> stir.round_queries().len();
+    assert!(final_domain_len >= 2 * FOLDING_FACTOR);
     let domain = stir.initial_domain();
     let mut words = vec![
         bfe!(domain.len() as u64),
@@ -74,12 +74,37 @@ pub fn parameter_words(stir: &Stir) -> Vec<BFieldElement> {
         bfe!(stir.final_num_in_domain_queries() as u64),
         bfe!(stir.final_degree() as u64),
         bfe!(stir.round_queries().len() as u64),
+        bfe!(max_hints_len(stir)),
     ];
-    for (in_domain, out_of_domain) in stir.round_queries() {
+    for ((in_domain, out_of_domain), size) in stir
+        .round_queries()
+        .into_iter()
+        .zip_eq(stir.quotient_set_sizes())
+    {
         words.push(bfe!(in_domain as u64));
         words.push(bfe!(out_of_domain as u64));
+        words.push(bfe!(size as u64));
     }
     words
+}
+
+/// An upper bound on the number of words of [`ProofHints`] for `stir`: the
+/// map, and the stream with at most one index and, after the first call, 4
+/// quotient values per query, 2 polynomials of n coefficients per full round,
+/// with n the size of the quotient set, the polynomial of the final round, and the padding.
+fn max_hints_len(stir: &Stir) -> u64 {
+    let map_len = stir.initial_domain().len() / 2;
+    let rounds = stir.round_queries();
+    let calls = rounds
+        .iter()
+        .map(|&(t, _)| t)
+        .chain([stir.final_num_in_domain_queries()])
+        .collect_vec();
+    let indices = calls.iter().sum::<usize>();
+    let quotients = 12 * calls[1..].iter().sum::<usize>();
+    let polynomials = 6 * stir.quotient_set_sizes().iter().sum::<usize>();
+    let last = 3 * (stir.final_degree() + 1);
+    (map_len + indices + quotients + polynomials + last + 9) as u64
 }
 
 /// The STIR instance that `stark` uses for the given log₂ of the padded
@@ -98,7 +123,8 @@ pub fn stir_for(stark: &Stark, log2_padded_height: u32) -> Stir {
 }
 
 /// The digests that [`StirVerify`] reads from the non-deterministic digests
-/// when verifying the STIR proof at the front of `proof_stream`, in order.
+/// when verifying the STIR proof at the front of `proof_stream`, in order, and
+/// the [`ProofHints`] it reads from memory.
 ///
 /// Returns them together with the verifier's postscript, and advances
 /// `proof_stream` past the STIR proof.
@@ -106,10 +132,10 @@ pub fn stir_for(stark: &Stark, log2_padded_height: u32) -> Stir {
 /// # Panics
 ///
 /// Panics if the proof does not verify.
-pub fn extract_nondeterministic_digests(
+pub fn extract_nondeterminism(
     stir: &Stir,
     proof_stream: &mut ProofStream,
-) -> (Vec<Digest>, Postscript) {
+) -> (Vec<Digest>, ProofHints, Postscript) {
     let first_item = proof_stream.items_index;
     let postscript = stir.verify(proof_stream).unwrap();
     let triton_vm::low_degree_test::VerifierPostscript::Stir(postscript) = postscript else {
@@ -120,150 +146,75 @@ pub fn extract_nondeterministic_digests(
         .filter_map(|item| match item {
             ProofItem::StirResponse(response) => Some(response.clone()),
             _ => None,
-        });
-
-    let rounds = postscript
-        .rounds
-        .iter()
-        .map(|r| (r.domain, r.folded_queried_indices().collect::<Vec<_>>()))
-        .chain(std::iter::once((
-            postscript.final_round.domain,
-            postscript.final_round.folded_queried_indices().collect(),
-        )));
+        })
+        .collect_vec();
 
     let mut digests = vec![];
-    for ((domain, folded_indices), response) in rounds.zip_eq(responses) {
-        let StirResponse {
-            queried_leafs,
-            auth_structure,
-        } = response;
-        let leaf_digests = queried_leafs
+    for ((domain, folded_indices), response) in calls(&postscript).zip_eq(&responses) {
+        let leaf_digests = response
+            .queried_leafs
             .iter()
             .map(|leaf| Tip5::hash_varlen(&leaf.iter().flat_map(|x| x.coefficients).collect_vec()));
         let tree_height = (domain.len() / FOLDING_FACTOR).ilog2();
         let paths = MerkleTreeInclusionProof {
             tree_height,
             indexed_leafs: folded_indices.into_iter().zip(leaf_digests).collect(),
-            authentication_structure: auth_structure,
+            authentication_structure: response.auth_structure.clone(),
         }
         .into_authentication_paths()
         .unwrap();
         digests.extend(paths.concat());
     }
 
-    (digests, postscript)
+    let hints = ProofHints::new(&postscript, &responses);
+    (digests, hints, postscript)
 }
 
-/// The words that [`StirVerify`] reads from the secret input, given the
-/// postscript of [`Stir::verify`].
-///
-/// Per round, first: the distinct folded indices of the queried leaves, in
-/// order of first occurrence.
-///
-/// Per full round, with p_i and a_i the points and answers of the quotient set
-/// of size n: the coefficients of Z = ∏(X - p_i) except the leading 1, the n
-/// coefficients of the interpolant A of the answers, and the n-1 coefficients
-/// of H = Σ (A - a_i)/(X - p_i).
-///
-/// Per round after a full round, before the words above: for each distinct
-/// queried leaf, in the order of first occurrence, and for each of its 4 points
-/// w, the values A(w) and Z(w) of the previous round's A and Z; then the n
-/// coefficients of H_A = Σ (A - A(w))/(X - w) and of H_Z = Σ (Z - Z(w))/(X - w).
-///
-/// For the final round, with p_i the distinct queried points and P the final
-/// polynomial: the coefficients of Σ (P - P(p_i))/(X - p_i), as many as P has.
-///
-/// Each group of words is padded with zeros to a multiple of 5, and every 5
-/// words are reversed, the order in which `divine 5` and `write_mem 5` put them
-/// into memory.
-pub fn nondeterministic_tokens(postscript: &Postscript) -> Vec<BFieldElement> {
-    let mut tokens = vec![];
-    let mut previous: Option<(Vec<XFieldElement>, Vec<XFieldElement>)> = None;
-    for round in &postscript.rounds {
-        tokens.extend(distinct_indices(round.folded_queried_indices()));
-        if let Some((zerofier, interpolant)) = &previous {
-            tokens.extend(claims(
-                zerofier,
-                interpolant,
-                round.domain,
-                round.folded_queried_indices(),
-            ));
-        }
-        let points = &round.quotient_set;
-        let n = points.len();
-        let padded = |polynomial: Polynomial<XFieldElement>, len| {
-            let mut coefficients = polynomial.coefficients().to_vec();
-            coefficients.resize(len, xfe!(0));
-            coefficients
-        };
-        let zerofier = padded(Polynomial::zerofier(points), n + 1);
-        let interpolant = padded(Polynomial::interpolate(points, &round.quotient_answers), n);
-        let h = sum_of_quotients(&interpolant, points);
-        tokens.extend(chunked_words(
-            &[&zerofier[..n], &interpolant, &h[..n - 1]].concat(),
-        ));
-        previous = Some((zerofier, interpolant));
-    }
-
-    let final_round = &postscript.final_round;
-    let domain = final_round.domain;
-    tokens.extend(distinct_indices(final_round.folded_queried_indices()));
-    if let Some((zerofier, interpolant)) = &previous {
-        tokens.extend(claims(
-            zerofier,
-            interpolant,
-            domain,
-            final_round.folded_queried_indices(),
-        ));
-    }
-    let points = final_round
-        .folded_queried_indices()
-        .unique()
-        .map(|f| {
-            (domain.offset() * domain.generator().mod_pow(f as u64))
-                .mod_pow(4)
-                .lift()
-        })
-        .collect_vec();
-    let polynomial = final_round.polynomial.coefficients();
-    tokens.extend(chunked_words(&sum_of_quotients(polynomial, &points)));
-    tokens
+/// Per call of the verifier's query processing, one per full round and one for
+/// the final round: the domain and the distinct folded indices, in order of
+/// first occurrence.
+fn calls(postscript: &Postscript) -> impl Iterator<Item = (ArithmeticDomain, Vec<usize>)> + '_ {
+    postscript
+        .rounds
+        .iter()
+        .map(|r| (r.domain, r.folded_queried_indices().collect_vec()))
+        .chain([(
+            postscript.final_round.domain,
+            postscript
+                .final_round
+                .folded_queried_indices()
+                .collect_vec(),
+        )])
 }
 
-/// The claimed values of A and Z at the points of the queried leaves of a
-/// round with the given domain, and the polynomials H_A and H_Z that check
-/// them. See [`nondeterministic_tokens`].
-fn claims(
-    zerofier: &[XFieldElement],
-    interpolant: &[XFieldElement],
-    domain: triton_vm::arithmetic_domain::ArithmeticDomain,
-    folded_indices: impl Iterator<Item = usize>,
-) -> Vec<BFieldElement> {
-    let n = interpolant.len();
+/// The points x·ω^j, j < 4, of the leaves with the given folded indices.
+fn leaf_points(domain: ArithmeticDomain, folded_indices: &[usize]) -> Vec<BFieldElement> {
     let omega = domain
         .generator()
         .mod_pow((domain.len() / FOLDING_FACTOR) as u64);
-    let points = folded_indices
-        .unique()
-        .flat_map(|f| {
+    folded_indices
+        .iter()
+        .flat_map(|&f| {
             let x = domain.offset() * domain.generator().mod_pow(f as u64);
             (0..FOLDING_FACTOR as u64).map(move |j| x * omega.mod_pow(j))
         })
-        .collect_vec();
-    let z = Polynomial::new(zerofier.to_vec());
-    let a = Polynomial::new(interpolant.to_vec());
-    let values = points
-        .iter()
-        .flat_map(|&w| [a.evaluate::<_, XFieldElement>(w), z.evaluate(w)])
-        .collect_vec();
-    let points = points.into_iter().map(|w| w.lift()).collect_vec();
-    let h_a = sum_of_quotients(interpolant, &points);
-    let h_z = sum_of_quotients(zerofier, &points);
-    [
-        chunked_words(&values),
-        chunked_words(&[&h_a[..n], &h_z[..n]].concat()),
-    ]
-    .concat()
+        .collect()
+}
+
+/// Add `weight` times the quotient (P - P(p))/(X - p) to `sum`, with P given by
+/// its coefficients.
+fn add_quotient(
+    sum: &mut [XFieldElement],
+    coefficients: &[XFieldElement],
+    point: XFieldElement,
+    weight: XFieldElement,
+) {
+    // synthetic division
+    let mut quotient_coefficient = xfe!(0);
+    for k in (1..coefficients.len()).rev() {
+        quotient_coefficient = coefficients[k] + point * quotient_coefficient;
+        sum[k - 1] += weight * quotient_coefficient;
+    }
 }
 
 /// The coefficients of Σ (P - P(p_i))/(X - p_i), as many as P has.
@@ -271,100 +222,157 @@ fn sum_of_quotients(
     coefficients: &[XFieldElement],
     points: &[XFieldElement],
 ) -> Vec<XFieldElement> {
-    let n = coefficients.len();
-    let mut sum = vec![xfe!(0); n];
+    let mut sum = vec![xfe!(0); coefficients.len()];
     for &p in points {
-        // synthetic division
-        let mut quotient_coefficient = xfe!(0);
-        for k in (1..n).rev() {
-            quotient_coefficient = coefficients[k] + p * quotient_coefficient;
-            sum[k - 1] += quotient_coefficient;
-        }
+        add_quotient(&mut sum, coefficients, p, xfe!(1));
     }
     sum
 }
 
-/// The words of memory that [`StirVerify`] reads at `*proof_hints`: per round,
-/// with folded length L, the position k of every distinct folded index f, in
-/// order of first occurrence, at offset `L + f`. Since the folded lengths of
-/// the rounds are distinct powers of 2, the rounds use disjoint parts of a
-/// region of 2·L_0 words, with L_0 the folded length of the first round. Only
-/// the queried offsets are set.
+/// The words of memory that [`StirVerify`] reads at `*proof_hints`: the *map*,
+/// then the *stream*.
+///
+/// The map has `ProofHints::map_len` words, 2·L_0 with L_0 the folded length
+/// of the first round: per round, with folded length L, the position k of every
+/// distinct folded index f, in order of first occurrence, at offset `L + f`.
+/// Since the folded lengths of the rounds are distinct powers of 2, the rounds
+/// use disjoint parts of the map. Only the queried offsets are set.
+///
+/// The stream follows the map. Per round, the distinct folded indices f_u, in
+/// order of first occurrence; after the first round, the values
+/// q = (g(w) - A(w))/Z(w) of the quotient at the 4 points w = x_u·ω^j of every
+/// leaf u, where A interpolates the answers on the previous quotient set G and
+/// Z = ∏_{p ∈ G} (X - p); after each full round, the n coefficients of A, and
+/// the n coefficients of
+///
+///   M = Σ_{p ∈ G} (A - a_p)/(X - p) + Σ_w (A - A(w) + q_w (Z - Z(w)))/(X - w),
+///
+/// with w ranging over the points of the next round's leaves; after the final
+/// round, the coefficients of Σ (P - P(p))/(X - p), as many as the final
+/// polynomial P has, with p ranging over the final round's points x_u^4.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProofHints {
-    len: u64,
-    words: HashMap<u64, BFieldElement>,
+    map_len: u64,
+    map: HashMap<u64, BFieldElement>,
+    stream: Vec<BFieldElement>,
 }
 
 impl ProofHints {
-    /// The hints for the given postscript of [`Stir::verify`].
-    pub fn new(postscript: &Postscript) -> Self {
-        let queried = postscript
-            .rounds
-            .iter()
-            .map(|round| (round.domain, round.folded_queried_indices().collect_vec()))
-            .chain([(
-                postscript.final_round.domain,
-                postscript
-                    .final_round
-                    .folded_queried_indices()
-                    .collect_vec(),
-            )])
-            .collect_vec();
-        let len = 2 * (queried[0].0.len() / FOLDING_FACTOR) as u64;
-        let mut words = HashMap::new();
-        for (domain, indices) in queried {
-            let map = (domain.len() / FOLDING_FACTOR) as u64;
-            for (k, f) in indices.into_iter().unique().enumerate() {
-                words.insert(map + f as u64, bfe!(k as u64));
+    /// The hints for the given postscript of [`Stir::verify`] and the
+    /// responses of the proof.
+    fn new(postscript: &Postscript, responses: &[StirResponse]) -> Self {
+        let calls = calls(postscript).collect_vec();
+        let map_len = 2 * (calls[0].0.len() / FOLDING_FACTOR) as u64;
+        let mut map = HashMap::new();
+        for (domain, indices) in &calls {
+            let base = (domain.len() / FOLDING_FACTOR) as u64;
+            for (k, &f) in indices.iter().enumerate() {
+                map.insert(base + f as u64, bfe!(k as u64));
             }
         }
-        Self { len, words }
+
+        // A and Z of every full round
+        let polynomials = postscript
+            .rounds
+            .iter()
+            .map(|round| {
+                let n = round.quotient_set.len();
+                let mut a = Polynomial::interpolate(&round.quotient_set, &round.quotient_answers)
+                    .coefficients()
+                    .to_vec();
+                a.resize(n, xfe!(0));
+                let mut z = Polynomial::zerofier(&round.quotient_set)
+                    .coefficients()
+                    .to_vec();
+                z.resize(n + 1, xfe!(0));
+                (a, z)
+            })
+            .collect_vec();
+
+        // the points and quotient values of every call after the first
+        let quotients = (1..calls.len())
+            .map(|k| {
+                let (a, z) = &polynomials[k - 1];
+                let (a, z) = (Polynomial::new(a.clone()), Polynomial::new(z.clone()));
+                let (domain, indices) = &calls[k];
+                let values = responses[k].queried_leafs.iter().flatten();
+                leaf_points(*domain, indices)
+                    .into_iter()
+                    .zip_eq(values)
+                    .map(|(w, &g)| {
+                        let a_w: XFieldElement = a.evaluate(w);
+                        let z_w: XFieldElement = z.evaluate(w);
+                        (w, (g - a_w) / z_w)
+                    })
+                    .collect_vec()
+            })
+            .collect_vec();
+
+        let words =
+            |elements: &[XFieldElement]| elements.iter().flat_map(|x| x.coefficients).collect_vec();
+        let mut stream = vec![];
+        for (k, (_, indices)) in calls.iter().enumerate() {
+            stream.extend(indices.iter().map(|&f| bfe!(f as u64)));
+            if k > 0 {
+                let values = quotients[k - 1].iter().map(|&(_, q)| q).collect_vec();
+                stream.extend(words(&values));
+            }
+            if let Some(round) = postscript.rounds.get(k) {
+                let (a, z) = &polynomials[k];
+                let mut m = sum_of_quotients(a, &round.quotient_set);
+                for &(w, q) in &quotients[k] {
+                    add_quotient(&mut m, a, w.lift(), xfe!(1));
+                    add_quotient(&mut m, z, w.lift(), q);
+                }
+                stream.extend(words(a));
+                stream.extend(words(&m[..a.len()]));
+            }
+        }
+        let final_round = &postscript.final_round;
+        let (domain, indices) = &calls[calls.len() - 1];
+        let points = indices
+            .iter()
+            .map(|&f| {
+                (domain.offset() * domain.generator().mod_pow(f as u64))
+                    .mod_pow(4)
+                    .lift()
+            })
+            .collect_vec();
+        let polynomial = final_round.polynomial.coefficients();
+        stream.extend(words(&sum_of_quotients(polynomial, &points)));
+
+        Self {
+            map_len,
+            map,
+            stream,
+        }
     }
 
-    /// The number of words of the region, set or not.
+    /// The number of words of the map and the stream.
     pub fn len(&self) -> u64 {
-        self.len
+        self.map_len + self.stream.len() as u64
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
     /// Write the hints to memory at `address`, and return the first address
-    /// after the region. The region must lie in page 0, which [`StirVerify`]
-    /// checks.
+    /// after them. They must lie in page 0, which [`StirVerify`] checks.
     pub fn write_to_memory(
         &self,
         memory: &mut HashMap<BFieldElement, BFieldElement>,
         address: BFieldElement,
     ) -> BFieldElement {
-        for (&offset, &word) in &self.words {
+        for (&offset, &word) in &self.map {
             memory.insert(address + bfe!(offset), word);
         }
-        address + bfe!(self.len)
+        let stream = address + bfe!(self.map_len);
+        for (i, &word) in self.stream.iter().enumerate() {
+            memory.insert(stream + bfe!(i as u64), word);
+        }
+        address + bfe!(self.len())
     }
-}
-
-/// The distinct folded indices, in order of first occurrence.
-fn distinct_indices(folded_indices: impl Iterator<Item = usize>) -> Vec<BFieldElement> {
-    chunks(folded_indices.unique().map(|f| bfe!(f as u64)).collect())
-}
-
-/// The words of `elements`, padded with zeros to a multiple of 5, every 5
-/// words reversed.
-fn chunked_words(elements: &[XFieldElement]) -> Vec<BFieldElement> {
-    chunks(elements.iter().flat_map(|x| x.coefficients).collect())
-}
-
-/// The words, padded to a multiple of 5, with every chunk of 5 reversed, the
-/// order in which `divine 5` and `write_mem 5` put them in memory.
-fn chunks(mut words: Vec<BFieldElement>) -> Vec<BFieldElement> {
-    words.resize(words.len().next_multiple_of(5), bfe!(0));
-    words
-        .chunks(5)
-        .flat_map(|c| c.iter().rev().copied())
-        .collect()
 }
 
 /// Write the [STIR parameters](parameter_words) for a padded height to memory.
@@ -462,7 +470,7 @@ impl BasicSnippet for DeriveStirFromStark {
 /// Crashes the VM if the proof is invalid.
 ///
 /// ```text
-/// BEFORE: _ *vm_proof_iter *stir_parameters
+/// BEFORE: _ *vm_proof_iter *stir_parameters *proof_hints
 /// AFTER:  _ *revealed_indices_and_values
 /// ```
 ///
@@ -474,14 +482,20 @@ impl BasicSnippet for DeriveStirFromStark {
 /// state. The authentication paths are read from the non-deterministic
 /// digests, one path per distinct folded index, round by round.
 ///
-/// For the quotients of the next round, the snippet reads the zerofier Z of the
-/// quotient set, the interpolant A of the answers, and the polynomial H of
-/// [`nondeterministic_tokens`] from the secret input. Let γ be the hash, by
-/// the stateless instruction `hash`, of these polynomials and of the quotient
-/// set and answers. The snippet checks Z(γ) = ∏(γ - p_i), which leaves Z wrong
-/// with probability at most n/|F_ext|, and Σ (A(γ) - a_i)/(γ - p_i) = H(γ),
-/// which leaves A wrong with probability at most 2n/|F_ext|: if A(p_i) ≠ a_i,
-/// the left side, as a rational function of γ, has a pole at p_i.
+/// In place of the quotients of the revealed values, the snippet reads their
+/// values q_w from the [`ProofHints`], together with the interpolant A of
+/// each quotient set and the polynomials of the final round. After the last
+/// challenge, it absorbs the hints into the sponge and squeezes γ. For every
+/// full round, with quotient set G, answers a_p, and w ranging over the points
+/// of the next round's leaves with values g(w), it then checks
+///
+///   Σ_{p ∈ G} (A(γ) - a_p)/(γ - p) + Σ_w (A(γ) + q_w Z(γ) - g(w))/(γ - w)
+///     = M(γ),
+///
+/// with Z(γ) = ∏_{p ∈ G} (γ - p) and M from the hints. As a rational function
+/// of γ, the left side has a pole at p unless A(p) = a_p, and at w unless
+/// q_w = (g(w) - A(w))/Z(w). Clearing the denominators, a wrong hint passes
+/// with probability at most (2|G| + |W|)/|F_ext|.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StirVerify;
 
@@ -492,26 +506,35 @@ impl StirVerify {
     pub const WRONG_LEAF_LENGTH: i128 = 684;
     pub const FINAL_POLYNOMIAL_DEGREE_TOO_HIGH: i128 = 685;
     pub const FINAL_EVALUATION_MISMATCH: i128 = 686;
-    pub const WRONG_ZEROFIER: i128 = 687;
-    pub const WRONG_INTERPOLANT: i128 = 688;
-    pub const WRONG_CLAIMED_EVALUATION: i128 = 689;
+    pub const WRONG_QUOTIENT_HINTS: i128 = 689;
     pub const WRONG_DISTINCT_INDICES: i128 = 690;
     pub const PROOF_HINTS_OUTSIDE_PAGE_0: i128 = 691;
+    pub const WRONG_RESPONSE_ENCODING: i128 = 692;
+    pub const WRONG_MERKLE_ROOT: i128 = 693;
+    pub const WRONG_NUM_PADDING_VALUES: i128 = 694;
+
+    /// An upper bound on the number of leaves, and of digests, of a
+    /// `StirResponse`, small enough that their sizes do not wrap around.
+    const MAX_RESPONSE_LEN: u32 = 1 << 22;
 
     /// The regions of one dynamically allocated page that hold the
     /// intermediate results. Each region holds at most `2^26` words.
     const REGION_SHIFT: u32 = 26;
-    const R_UNIQUE: u32 = 0;
-    const R_POSITIONS: u32 = 1;
+    /// Per call of `process_queries`, appended: the points x^4 of the leaves,
+    /// the points x, and the folded answers.
     const R_POINTS: u32 = 2;
-    const R_ANSWERS: u32 = 3;
-    const R_OOD_NODES: u32 = 4;
-    const R_MERKLE_TASKS: u32 = 5;
-    const R_HINTS: u32 = 6;
-    /// The claimed values of A and Z at the points of the queried leaves.
-    const R_CLAIMS: u32 = 7;
-    /// The polynomials that check the claims.
-    const R_CLAIM_HINTS: u32 = 8;
+    const R_XS: u32 = 3;
+    const R_ANSWERS: u32 = 4;
+    const R_OOD_NODES: u32 = 5;
+    const R_MERKLE_TASKS: u32 = 6;
+    /// Per call: count, *y, *x, *answers, *leafs, *q, omega.
+    const R_CALLS: u32 = 7;
+    /// Per full round: num_ood, *ood, n, *A, *M.
+    const R_ROUNDS: u32 = 8;
+    /// The powers of gamma.
+    const R_POWERS: u32 = 9;
+    /// The inverses 1/(gamma - z) of one round's points.
+    const R_INV: u32 = 10;
 }
 
 impl BasicSnippet for StirVerify {
@@ -542,17 +565,12 @@ impl BasicSnippet for StirVerify {
         let dyn_malloc = library.import(Box::new(DynMalloc));
         let sample_scalar_one = library.import(Box::new(SampleScalarOne));
         let sample_scalars = library.import(Box::new(SampleScalars));
-        let sample_indices = library.import(Box::new(SampleIndices));
-        let merkle_verify = library.import(Box::new(MerkleVerify));
-        let xfe_pow = library.import(Box::new(XfeModPowU32));
         let dequeue = |library: &mut Library, proof_item| {
             library.import(Box::new(DequeueNextAs { proof_item }))
         };
         let next_merkle_root = dequeue(library, ProofItemVariant::MerkleRoot);
         let next_ood_values = dequeue(library, ProofItemVariant::StirOutOfDomainValues);
-        let next_response = dequeue(library, ProofItemVariant::StirResponse);
         let next_polynomial = dequeue(library, ProofItemVariant::Polynomial);
-        let queried_leafs = field!(StirResponse::queried_leafs);
 
         // state
         let mut alloc = |n| library.kmalloc(n);
@@ -571,48 +589,60 @@ impl BasicSnippet for StirVerify {
         let v_root = alloc(Digest::LEN as u32);
         let v_cur_root = alloc(Digest::LEN as u32);
         let v_alpha = alloc(3);
-        let v_r = alloc(3);
         let v_ood_points = alloc(1);
         let v_ood_values = alloc(1);
         let v_t = alloc(1);
-        let v_idx = alloc(1);
+        let v_index_mask = alloc(1);
+        let v_out_cursor = alloc(1);
         let v_leafs = alloc(1);
         let v_folded_len = alloc(1);
         let v_mask = alloc(1);
-        let v_log_folded_len = alloc(1);
         let v_omega = alloc(1);
-        let v_omega_e = alloc(1);
         let v_count = alloc(1);
         let v_x = alloc(1);
-        let v_z = alloc(1);
-        let v_values = alloc(1);
-        let v_f = [alloc(3), alloc(3), alloc(3), alloc(3)];
-        let v_ta = alloc(3);
-        let v_tb = alloc(3);
-        let v_tc = alloc(3);
-        let v_td = alloc(3);
-        let v_yp = alloc(3);
-        let v_xre = alloc(3);
-        let v_re = alloc(3);
-        let v_omega_je = alloc(1);
+        // the weights of the 4 values of a leaf in the fold
+        let v_l = alloc(12);
         let v_o = alloc(3);
         let v_dup = alloc(1);
         let v_num_ood = alloc(1);
         let v_n = alloc(1);
-        let v_claim = alloc(1);
         // the last 2 words of a leaf, then the padding of `hash_varlen`
         let v_leaf_tail = alloc(10);
-        let v_hz = alloc(3);
-        let v_e = alloc(1);
-        let v_abase = alloc(1);
-        let v_hbase = alloc(1);
-        let v_gamma = alloc(3);
-        let v_prod = alloc(3);
-        let v_sum = alloc(3);
-        let v_zg = alloc(3);
-        let v_ag = alloc(3);
-        let v_hg = alloc(3);
         let v_poly = alloc(1);
+        // the stream of the proof hints: its start, and the next word to read
+        let v_stream = alloc(1);
+        let v_cursor = alloc(1);
+        // per call of `process_queries`: the distinct indices, the quotient
+        // values, and the next quotient values to read
+        let v_upos = alloc(1);
+        let v_q = alloc(1);
+        let v_qcur = alloc(1);
+        // the arrays of the current call, and the count of the previous one
+        let v_ybase = alloc(1);
+        let v_xbase = alloc(1);
+        let v_ansbase = alloc(1);
+        let v_prev_count = alloc(1);
+        let v_oodbase = alloc(1);
+        // the number of calls and of full rounds so far
+        let v_k = alloc(1);
+        let v_rho = alloc(1);
+        let v_maxlen = alloc(1);
+        // the final checks
+        let v_hf = alloc(1);
+        let v_call = alloc(1);
+        let v_rec = alloc(1);
+        let v_omega_w = alloc(1);
+        let v_gamma = alloc(3);
+        let v_g4 = alloc(3);
+        let v_c4 = alloc(3);
+        let v_ag = alloc(3);
+        let v_mg = alloc(3);
+        let v_zg = alloc(3);
+        let v_s1 = alloc(3);
+        let v_s2 = alloc(3);
+        let v_sw = alloc(3);
+        let v_tq = alloc(3);
+        let v_tv = alloc(3);
 
         let ld = |a: &StaticAllocation| triton_asm!(push {a.read_address()} read_mem {a.num_words()} pop 1);
         let st = |a: &StaticAllocation| triton_asm!(push {a.write_address()} write_mem {a.num_words()} pop 1);
@@ -621,29 +651,26 @@ impl BasicSnippet for StirVerify {
             triton_asm!(push {v_scratch.read_address()} read_mem 1 pop 1 addi {offset})
         };
         let neg = triton_asm!(push -1 xb_mul);
+        // the weight L_j, at offset 3j of `v_l`
+        let st_l = |j: u64| triton_asm!(push {v_l.write_address() + bfe!(3 * j)} write_mem 3 pop 1);
         let xfe_eq = triton_asm!(pick 3 eq place 4 pick 2 eq place 3 eq mul mul);
-        let read_xfe_at = |r: u32, stride: usize, extra: usize| {
-            // _ i -> _ i [xfe at region r + stride·i + extra]
-            triton_asm!(
-                {&region(r)} dup 1 push {stride} mul add addi {extra + 2}
-                read_mem 3 pop 1
-            )
-        };
+        // _ -> _ [field] of the record at the address in `a`
+        let field_of = |a: &StaticAllocation, offset: usize| triton_asm!({&ld(a)} addi {offset} read_mem 1 pop 1);
 
         let round_loop = label("round_loop");
         let process_queries = label("process_queries");
-        let dedup_loop = label("dedup_loop");
-        let divine_unique_loop = label("divine_unique_loop");
-        let unique_loop = label("unique_loop");
-        let write_output = label("write_output");
-        let write_output_loop = label("write_output_loop");
-        let compute_answer = label("compute_answer");
-        let copy_values = label("copy_values");
-        let fold = label("fold");
-        let quotient_values = label("quotient_values");
-        let quotient_at = label("quotient_at");
-        let dc_degenerate = label("dc_degenerate");
-        let dc_regular = label("dc_regular");
+        let sample_loop = label("sample_loop");
+        let sample_loop_out = label("sample_loop_out");
+        let accept = label("accept");
+        let accept_out = label("accept_out");
+        let init_output = label("init_output");
+        let unique_loop_plain = label("unique_loop_plain");
+        let unique_loop_quotiented = label("unique_loop_quotiented");
+        let plain_leaf_label = label("plain_leaf");
+        let quotiented_leaf_label = label("quotiented_leaf");
+        let padding = label("padding");
+        let padding_loop = label("padding_loop");
+        let append_padding = label("append_padding");
         let collect_ood = label("collect_ood");
         let collect_ood_loop = label("collect_ood_loop");
         let dup_in_domain_loop = label("dup_in_domain_loop");
@@ -653,87 +680,175 @@ impl BasicSnippet for StirVerify {
         let precompute = label("precompute");
         let final_round = label("final_round");
         let merkle_loop = label("merkle_loop");
-        let divine_loop = label("divine_loop");
+        let merkle_traverse = label("merkle_traverse");
+        let dequeue_response = label("dequeue_response");
+        let finish = label("finish");
         let absorb_loop = label("absorb_loop");
-        let horner_loop = label("horner_loop");
-        let in_domain_node_loop = label("in_domain_node_loop");
+        let powers_loop = label("powers_loop");
+        let dot = label("dot");
+        let dot4_loop = label("dot4_loop");
+        let dot1_loop = label("dot1_loop");
+        let check_round_loop = label("check_round_loop");
+        let check_final = label("check_final");
+        let nodes = label("nodes");
+        let node_loop = label("node_loop");
         let ood_node_loop = label("ood_node_loop");
-        let node_term = label("node_term");
-        let claims_check = label("claims_check");
-        let claims_assert = label("claims_assert");
+        let w_points = label("w_points");
+        let w_loop = label("w_loop");
+        let inverse_sum_loop = label("inverse_sum_loop");
 
         let read_param =
             |offset: usize| triton_asm!({&ld(&v_params)} addi {offset} read_mem 1 pop 1);
+        let max = |a: &StaticAllocation, b: Vec<LabelledInstruction>| {
+            // a := max(a, b), for u32 values
+            triton_asm!(
+                {&b} {&ld(a)} dup 0 dup 2 lt
+                // _ b a (b < a)
+                skiz swap 1 pop 1 {&st(a)}
+            )
+        };
 
-        // omega^(j e), for j < 5
-        let omega_je = |j: usize| match j {
-            0 => triton_asm!(push 1),
-            1 => ld(&v_omega_e),
-            2 => triton_asm!({&ld(&v_omega_e)} dup 0 mul),
-            _ => triton_asm!({&ld(&v_omega_e)} dup 0 dup 0 mul mul),
-        };
-        let quotient_per_root = (0..4)
-            .flat_map(|j| {
-                triton_asm!(
-                    {&ld(&v_values)} addi {3 * j} call {quotient_at} {&st(&v_f[j])}
-                    {&ld(&v_z)} {&ld(&v_omega)} mul {&st(&v_z)}
-                    {&omega_je(j + 1)} {&st(&v_omega_je)}
-                    {&ld(&v_claim)} addi 6 {&st(&v_claim)}
-                )
-            })
-            .collect_vec();
-        // _ [d] -> _ [d'], absorbing ceil(len/5) chunks of 5 words at base
-        let absorb = |base: Vec<LabelledInstruction>, len: Vec<LabelledInstruction>| {
-            triton_asm!(
-                {&base} addi -1
-                {&len} addi 4 push 5 swap 1 div_mod pop 1 push 5 mul addi -1
-                {&base} add
-                place 6 place 6
-                call {absorb_loop}
-                pick 6 pick 6 pop 2
-            )
-        };
-        let absorb_quotient_set = [
-            absorb(region(Self::R_POINTS), ld(&v_count)),
-            absorb(
-                region(Self::R_ANSWERS),
-                triton_asm!({&ld(&v_count)} push 3 mul),
-            ),
-        ]
-        .concat();
-        // _ [d] -> _ [d'], reading `len` extension-field elements into
-        // region r, padded to a multiple of 5 words, and absorbing them
-        let divine_into = |r: u32, len: Vec<LabelledInstruction>| {
-            triton_asm!(
-                {&len} push 3 mul addi 4 push 5 swap 1 div_mod pop 1 push 5 mul
-                {&region(r)} add
-                {&region(r)}
-                place 6 place 6
-                call {divine_loop}
-                pick 6 pick 6 pop 2
-            )
-        };
-        let zero_digest = triton_asm!(push 0 push 0 push 0 push 0 push 0);
-        let start_sums = triton_asm!(
-            push 0 push 0 push 1 {&st(&v_prod)}
-            push 0 push 0 push 0 {&st(&v_sum)}
-            {&ld(&v_count)} push 0 call {in_domain_node_loop} pop 2
+        // _ x *v -> _ *v, with *v the address of the leaf's first value:
+        // store x, and the weights L_j of the fold, L_0 = u(1 + y),
+        // L_1 = w(1 - omega y), L_2 = u(1 - y), L_3 = w(1 + omega y), with
+        // y = alpha/x, u = (1 + y²)/4, and w = (1 - y²)/4. That is the
+        // evaluation at alpha of the polynomial of degree less than 4 that
+        // takes the values f_j at x·omega^j, with omega^2 = -1.
+        let quarter = BFieldElement::new(4).inverse();
+        let weights = triton_asm!(
+            pick 1 {&st(&v_x)}
+            {&ld(&v_alpha)} {&ld(&v_x)} invert xb_mul
+            dup 2 dup 2 dup 2 dup 5 dup 5 dup 5 xx_mul
+            dup 2 dup 2 dup 2 push 1 add push {quarter} xb_mul
+            pick 5 pick 5 pick 5 {&neg} push 1 add push {quarter} xb_mul
+            // _ *v [y] [u] [w]
+            dup 8 dup 8 dup 8 {&ld(&v_omega)} xb_mul
+            dup 2 dup 2 dup 2 push 1 add
+            dup 8 dup 8 dup 8 xx_mul {&st_l(3)}
+            {&neg} push 1 add xx_mul {&st_l(1)}
+            dup 5 dup 5 dup 5 push 1 add
+            dup 5 dup 5 dup 5 xx_mul {&st_l(0)}
+            pick 5 pick 5 pick 5 {&neg} push 1 add xx_mul {&st_l(2)}
         );
-        // the polynomial with `len` coefficients at `base`, at gamma
-        let horner = |base: Vec<LabelledInstruction>,
-                      len: Vec<LabelledInstruction>,
-                      leading_one: bool,
-                      target: &StaticAllocation| {
+        // _ -> _ z_j, the j-th point of the leaf, x·omega^j
+        // _ x *v -> _ [answer], for a leaf after a full round: Σ L_j q_j, with
+        // q_j the value of the quotient at x omega^j from the proof hints.
+        let quotiented_leaf = triton_asm!(
+            {&weights}
+            pop 1
+            push 0 push 0 push 0
+            {&ld(&v_qcur)} dup 0 addi 12 {&st(&v_qcur)}
+            push {v_l.write_address()}
+            xx_dot_step xx_dot_step xx_dot_step xx_dot_step
+            pop 2
+            return
+        );
+        // _ x *v -> _ [answer], for a leaf of the initial codeword
+        let plain_leaf = triton_asm!(
+            {&weights}
+            push 0 push 0 push 0 pick 3 push {v_l.write_address()}
+            xx_dot_step xx_dot_step xx_dot_step xx_dot_step
+            pop 2
+            return
+        );
+        // _ count u
+        let unique_loop_for = |this: &str, leaf: &str| {
             triton_asm!(
-                {&base} addi -1
-                {&base} {&len} push 3 mul add addi -1
-                push 0 push 0 push {u64::from(leading_one)}
-                call {horner_loop}
-                {&st(target)} pop 2
+            {this}:
+                dup 1 dup 1 eq skiz return
+                {&ld(&v_leafs)} dup 1 push 14 mul add addi 1
+                // _ count u *leaf
+
+                dup 0 addi 1 read_mem 2 pop 1
+                push 13 eq assert error_id {Self::WRONG_LEAF_SIZE_INDICATOR}
+                push {FOLDING_FACTOR} eq assert error_id {Self::WRONG_LEAF_LENGTH}
+
+                // record the Merkle authentication for later
+                // root, 1, node index L + f, *leaf: see `merkle_loop`
+                {&ld(&v_root)}
+                push 1
+                {&ld(&v_upos)} dup 8 add read_mem 1 pop 1 {&ld(&v_folded_len)} add
+                dup 7 addi 2
+                {&region(Self::R_MERKLE_TASKS)} {&ld(&v_num_tasks)} push 8 mul add
+                write_mem 5 write_mem 3 pop 1
+                {&ld(&v_num_tasks)} addi 1 {&st(&v_num_tasks)}
+
+                // root of the query: x = offset · generator^f
+                {&ld(&v_upos)} dup 2 add read_mem 1 pop 1
+                {&ld(&v_dom_gen)} pow {&ld(&v_dom_off)} mul
+                dup 0 {&ld(&v_xbase)} dup 4 add write_mem 1 pop 1
+                dup 0 dup 0 mul dup 0 mul
+                {&ld(&v_ybase)} dup 4 add write_mem 1 pop 1
+                // _ count u *leaf x
+
+                pick 1 addi 2
+                call {leaf}
+                {&ld(&v_ansbase)} dup 4 push 3 mul add write_mem 3 pop 1
+
+                addi 1
+                recurse
+            )
+        };
+        // _ *u map_L mask rem m -> _ *u map_L mask 0 m'
+        // Squeeze 10 words at a time; accept each that is not -1 while
+        // indices remain, as `SampleIndices` does.
+        let sample_loop_for = |output: bool| {
+            let accept = if output { &accept_out } else { &accept };
+            let element = triton_asm!(
+                pick 5 dup 2 dup 1 addi 1 mul
+                skiz call {accept}
+                pop 1
+            );
+            let elements = (0..triton_vm::twenty_first::prelude::tip5::RATE)
+                .flat_map(|_| element.clone())
+                .collect_vec();
+            triton_asm!(
+                dup 1 push 0 eq skiz return
+                sponge_squeeze
+                pick 14 pick 14 pick 14 pick 14 pick 14
+                {&elements}
+                recurse
+            )
+        };
+        // _ *u map_L mask rem m prn -> _ *u map_L mask (rem - 1) m' 0
+        let accept_for = |output: bool| {
+            let index = if output {
+                triton_asm!(
+                    // _ *u map_L mask rem m idx f pos
+                    // the value of the index: position j = idx / L of the
+                    // leaf at the position, at *leafs + 14 pos + 3 + 3 j
+                    dup 0 push 14 mul {&ld(&v_leafs)} add addi 5
+                    {&ld(&v_folded_len)} dup 4 div_mod pop 1
+                    push 3 mul add read_mem 3 pop 1
+                    // _ *u map_L mask rem m idx f pos [value]
+                    dup 5 place 3
+                    {&ld(&v_out_cursor)} dup 0 addi 4 {&st(&v_out_cursor)}
+                    write_mem 4 pop 1
+                )
+            } else {
+                vec![]
+            };
+            triton_asm!(
+                split pick 1 pop 1 {&ld(&v_index_mask)} and
+                dup 0 dup 4 and
+                // _ *u map_L mask rem m idx f
+                dup 0 dup 6 add read_mem 1 pop 1
+                dup 0 dup 8 add read_mem 1 pop 1
+                // _ *u map_L mask rem m idx f pos u_pos
+                dup 2 eq assert error_id {Self::WRONG_DISTINCT_INDICES}
+                {&index}
+                pick 2 pick 2 pop 2
+                // _ *u map_L mask rem m pos
+                dup 1 addi 2 dup 1 lt
+                assert error_id {Self::WRONG_DISTINCT_INDICES}
+                dup 1 addi 1 eq add
+                pick 1 addi -1 place 1
+                push 0
+                return
             )
         };
         let part_0 = triton_asm!(
-            // BEFORE: _ *vm_proof_iter *stir_parameters
+            // BEFORE: _ *vm_proof_iter *stir_parameters *proof_hints
             // AFTER:  _ *revealed_indices_and_values
             {ep}:
                 {&st(&v_map)}
@@ -746,17 +861,26 @@ impl BasicSnippet for StirVerify {
                 push 0 {&st(&v_out_done)}
                 push 0 {&st(&v_has_pre)}
                 push 0 {&st(&v_num_tasks)}
-                push 0 {&st(&v_e)}
                 push 0 {&st(&v_num_ood)}
+                push 0 {&st(&v_k)}
+                push 0 {&st(&v_rho)}
+                push 0 {&st(&v_maxlen)}
+                push 0 {&st(&v_prev_count)}
+                {&region(Self::R_POINTS)} {&st(&v_ybase)}
+                {&region(Self::R_XS)} {&st(&v_xbase)}
+                {&region(Self::R_ANSWERS)} {&st(&v_ansbase)}
+                {&region(Self::R_OOD_NODES)} {&st(&v_oodbase)}
                 {&read_param(param::DOMAIN_LENGTH)} {&st(&v_dom_len)}
 
-                // The proof hints, `ProofHints::len` = domain length / 2
-                // words, lie in page 0, which the snippet never writes.
+                // The proof hints, at most `MAX_HINTS_LEN` words, lie in
+                // page 0, which the snippet never writes.
                 {&ld(&v_map)} split pick 1 push 0 eq
                 assert error_id {Self::PROOF_HINTS_OUTSIDE_PAGE_0}
-                {&ld(&v_dom_len)} push 2 swap 1 div_mod pop 1 add
+                {&read_param(param::MAX_HINTS_LEN)} add
                 split pop 1 push 0 eq
                 assert error_id {Self::PROOF_HINTS_OUTSIDE_PAGE_0}
+                {&ld(&v_map)} {&ld(&v_dom_len)} push 2 swap 1 div_mod pop 1 add
+                dup 0 {&st(&v_stream)} {&st(&v_cursor)}
                 {&read_param(param::DOMAIN_OFFSET)} {&st(&v_dom_off)}
                 {&read_param(param::DOMAIN_GENERATOR)} {&st(&v_dom_gen)}
                 {&ld(&v_params)} addi {param::ROUNDS} {&st(&v_round_ptr)}
@@ -770,6 +894,7 @@ impl BasicSnippet for StirVerify {
                 pop 1
 
                 call {final_round}
+                call {finish}
 
                 {&ld(&v_num_tasks)} push 0
                 call {merkle_loop}
@@ -800,7 +925,7 @@ impl BasicSnippet for StirVerify {
                 call {process_queries}
 
                 call {collect_ood}
-                call {sample_scalar_one} {&st(&v_r)}
+                call {padding}
                 call {precompute}
                 push 1 {&st(&v_has_pre)}
 
@@ -808,7 +933,7 @@ impl BasicSnippet for StirVerify {
                 {&ld(&v_dom_gen)} dup 0 mul {&st(&v_dom_gen)}
                 {&ld(&v_dom_off)} dup 0 dup 0 mul mul {&st(&v_dom_off)}
                 {&ld(&v_cur_root)} {&st(&v_root)}
-                {&ld(&v_round_ptr)} addi 2 {&st(&v_round_ptr)}
+                {&ld(&v_round_ptr)} addi 3 {&st(&v_round_ptr)}
 
                 addi -1
                 recurse
@@ -817,232 +942,132 @@ impl BasicSnippet for StirVerify {
         let part_1 = triton_asm!(
             // _ t -> _
             {process_queries}:
-                dup 0 {&st(&v_t)}
-                {&ld(&v_dom_len)}
-                call {sample_indices} {&st(&v_idx)}
-                {&ld(&v_iter)} call {next_response}
-                {&queried_leafs}
-                {&st(&v_leafs)}
+                {&st(&v_t)}
+                call {dequeue_response} {&st(&v_leafs)}
+
+                // the arrays of this call follow those of the previous one
+                {&ld(&v_ybase)} {&ld(&v_prev_count)} add {&st(&v_ybase)}
+                {&ld(&v_xbase)} {&ld(&v_prev_count)} add {&st(&v_xbase)}
+                {&ld(&v_ansbase)} {&ld(&v_prev_count)} push 3 mul add {&st(&v_ansbase)}
 
                 {&ld(&v_dom_len)} push 4 swap 1 div_mod pop 1
                 dup 0 {&st(&v_folded_len)}
                 dup 0 addi -1 {&st(&v_mask)}
-                log_2_floor {&st(&v_log_folded_len)}
+                pop 1
                 {&ld(&v_folded_len)} {&ld(&v_dom_gen)} pow {&st(&v_omega)}
-                {&ld(&v_e)} {&ld(&v_omega)} pow {&st(&v_omega_e)}
-
                 // The distinct folded indices, in order of first occurrence,
-                // are a hint. There is one per revealed leaf.
+                // are in the stream of the proof hints. There is one per
+                // revealed leaf.
                 {&ld(&v_leafs)} read_mem 1 pop 1 {&st(&v_count)}
-                {&ld(&v_count)} addi 4 push 5 swap 1 div_mod pop 1 push 5 mul
-                {&region(Self::R_UNIQUE)} add {&region(Self::R_UNIQUE)}
-                call {divine_unique_loop}
-                pop 2
+                {&ld(&v_cursor)} dup 0 {&st(&v_upos)}
+                {&ld(&v_count)} add {&st(&v_cursor)}
 
-                // The position of a query is map[f], a word of the initial
-                // memory, with u_position = f. The map of a round with folded
-                // length L lives at *proof_hints + L; see `ProofHints`.
-                // Positions occur in order: each is at most 1 + the largest
-                // so far, and the largest ends up 1 less than the count.
-                // So the u_k are exactly the distinct folded indices, in order
-                // of first occurrence: map is a function, so a repeated u_k
-                // would leave all but one of its positions unreachable.
-                {&ld(&v_map)} {&ld(&v_folded_len)} add
-                {&ld(&v_mask)} {&region(Self::R_UNIQUE)}
-                {&ld(&v_idx)} addi 1 dup 0 {&ld(&v_t)} add swap 1
-                {&region(Self::R_POSITIONS)}
-                push -1
-                call {dedup_loop}
-                place 6 pop 5 pop 1
+                // Sample the t indices, as `SampleIndices` does, and check that
+                // the u_k are exactly the distinct folded indices f, in order
+                // of first occurrence. The position of f is map[f], a word of
+                // the initial memory, with u_position = f. The map of a round
+                // with folded length L lives at *proof_hints + L; see
+                // `ProofHints`. Positions occur in order: each is at most
+                // 1 + the largest so far, and the largest ends up 1 less than
+                // the count. Since map is a function, a repeated u_k would
+                // leave all but one of its positions unreachable.
+                // In the first call, also write the revealed indices and
+                // values to the output.
+                {&ld(&v_dom_len)} addi -1 {&st(&v_index_mask)}
+                {&ld(&v_out_done)} push 0 eq skiz call {init_output}
+                {&ld(&v_upos)} {&ld(&v_map)} {&ld(&v_folded_len)} add {&ld(&v_mask)}
+                {&ld(&v_t)} push -1
+                {&ld(&v_out_done)} skiz call {sample_loop}
+                {&ld(&v_out_done)} push 0 eq skiz call {sample_loop_out}
+                place 4 pop 4
                 addi 1 {&ld(&v_count)}
                 eq assert error_id {Self::WRONG_NUM_REVEALED_LEAVES}
-
-                {&ld(&v_has_pre)} skiz call {claims_check}
-                {&region(Self::R_CLAIMS)} {&st(&v_claim)}
-
-                {&ld(&v_count)} push 0
-                call {unique_loop}
-                pop 2
-                {&ld(&v_has_pre)} skiz call {claims_assert}
-
-                {&ld(&v_out_done)} push 0 eq
-                skiz call {write_output}
-                return
-
-            // _ *stop *ptr
-            {divine_unique_loop}:
-                dup 1 dup 1 eq skiz return
-                divine 5 pick 5 write_mem 5
-                recurse
-
-            // _ map mask *u *stop *idx *pos m, with m the largest position so far
-            {dedup_loop}:
-                dup 3 dup 3 eq skiz return
-                pick 2 read_mem 1 addi 2 place 3
-                dup 6 and
-                // _ map mask *u *stop *idx *pos m f
-
-                dup 0 dup 8 add read_mem 1 pop 1
-                dup 0 dup 7 add read_mem 1 pop 1
-                pick 2 eq assert error_id {Self::WRONG_DISTINCT_INDICES}
-                // _ map mask *u *stop *idx *pos m pos
-
-                dup 1 addi 2 dup 1 lt
-                assert error_id {Self::WRONG_DISTINCT_INDICES}
-                dup 1 addi 1 dup 1 eq
-                pick 2 add
-                // _ map mask *u *stop *idx *pos pos m'
-
-                place 2 pick 1 write_mem 1 place 1
-                recurse
-
-            // _ count u
-            {unique_loop}:
-                dup 1 dup 1 eq skiz return
-                {&ld(&v_leafs)} dup 1 push 14 mul add addi 1
-                // _ count u *leaf
-
-                dup 0 addi 1 read_mem 2 pop 1
-                push 13 eq assert error_id {Self::WRONG_LEAF_SIZE_INDICATOR}
-                push {FOLDING_FACTOR} eq assert error_id {Self::WRONG_LEAF_LENGTH}
-
-                // record the Merkle authentication for later
-                {&ld(&v_root)}
-                {&ld(&v_log_folded_len)}
-                {&region(Self::R_UNIQUE)} dup 8 add read_mem 1 pop 1
-                dup 7 addi 2
-                {&region(Self::R_MERKLE_TASKS)} {&ld(&v_num_tasks)} push 8 mul add
-                write_mem 5 write_mem 3 pop 1
-                {&ld(&v_num_tasks)} addi 1 {&st(&v_num_tasks)}
-
-                // root of the query: x = offset · generator^f
-                {&region(Self::R_UNIQUE)} dup 2 add read_mem 1 pop 1
-                {&ld(&v_dom_gen)} pow {&ld(&v_dom_off)} mul
-                dup 0 dup 0 mul dup 0 mul
-                {&region(Self::R_POINTS)} dup 4 add write_mem 1 pop 1
-                // _ count u *leaf x
-
-                pick 1 addi 2
-                call {compute_answer}
-                {&region(Self::R_ANSWERS)} dup 4 push 3 mul add write_mem 3 pop 1
-
-                addi 1
-                recurse
-
-            {write_output}:
                 push 1 {&st(&v_out_done)}
-                {&ld(&v_t)} {&ld(&v_out)} write_mem 1 pop 1
-                {&ld(&v_t)} push 0
-                call {write_output_loop}
+
+                // After the first round, the 4 quotient values of every leaf
+                // follow.
+                {&ld(&v_cursor)} dup 0 {&st(&v_q)} {&st(&v_qcur)}
+                {&ld(&v_cursor)} {&ld(&v_count)} push 12 mul {&ld(&v_has_pre)} mul add
+                {&st(&v_cursor)}
+
+                // record the call
+                {&ld(&v_leafs)} {&ld(&v_ansbase)} {&ld(&v_xbase)} {&ld(&v_ybase)}
+                {&ld(&v_count)}
+                {&region(Self::R_CALLS)} {&ld(&v_k)} push 8 mul add
+                write_mem 5
+                {&ld(&v_omega)} {&ld(&v_q)} pick 2 write_mem 2 pop 1
+                {&ld(&v_k)} addi 1 {&st(&v_k)}
+                {&ld(&v_count)} {&st(&v_prev_count)}
+
+                // the folded value of every distinct leaf
+                {&ld(&v_count)} push 0
+                {&ld(&v_has_pre)} push 0 eq skiz call {unique_loop_plain}
+                {&ld(&v_has_pre)} skiz call {unique_loop_quotiented}
                 pop 2
                 return
 
-            // _ t j
-            {write_output_loop}:
-                dup 1 dup 1 eq skiz return
-                {&ld(&v_idx)} dup 1 addi 1 add read_mem 1 pop 1
-                dup 0 {&ld(&v_folded_len)} swap 1 div_mod pop 1
-                push 3 mul
-                {&region(Self::R_POSITIONS)} dup 3 add read_mem 1 pop 1
-                push 14 mul {&ld(&v_leafs)} add addi 3 add
-                addi 2 read_mem 3 pop 1
-                // _ t j idx [value]
-                {&ld(&v_out)} dup 5 push 4 mul add addi 1
-                write_mem 4 pop 1
-                addi 1
-                recurse
+            // Dequeue the next proof item, a `StirResponse`, and return its
+            // queried leaves. Like `DequeueNextAs`, but without visiting every
+            // leaf: with each leaf's size indicator 13 and length 4, which
+            // `unique_loop` asserts for every leaf, the size indicators are
+            // canonical exactly if the ones checked here are. The item is not
+            // part of the Fiat-Shamir transcript.
+            // _ -> _ *queried_leafs
+            {dequeue_response}:
+                {&ld(&v_iter)}
+                dup 0 addi 4 read_mem 1 addi 1 pick 1 addi 1 pick 1 write_mem 1 pop 1
+                dup 0 read_mem 1 pop 1
+                // _ *iter p
+                dup 0 addi 1 read_mem 1 pop 1
+                push {ProofItemVariant::StirResponse.bfield_codec_discriminant()} eq
+                assert error_id {Self::WRONG_RESPONSE_ENCODING}
 
+                // the authentication structure, of len digests
+                dup 0 addi 4 read_mem 2 pop 1
+                // _ *iter p len size
+                push {Self::MAX_RESPONSE_LEN} dup 2 lt
+                assert error_id {Self::WRONG_RESPONSE_ENCODING}
+                pick 1 push {Digest::LEN} mul addi 1 dup 1 eq
+                assert error_id {Self::WRONG_RESPONSE_ENCODING}
+                dup 1 add addi 5
+                // _ *iter p *queried_leafs
+
+                dup 0 read_mem 2 pop 1
+                // _ *iter p *queried_leafs count size
+                push {Self::MAX_RESPONSE_LEN} dup 2 lt
+                assert error_id {Self::WRONG_RESPONSE_ENCODING}
+                pick 1 push 14 mul addi 1 dup 1 eq
+                assert error_id {Self::WRONG_RESPONSE_ENCODING}
+                dup 1 add
+                // _ *iter p *queried_leafs *next_item
+
+                // the sizes of the item and of its payload end at *next_item
+                dup 0 dup 3 push -1 mul add addi -1
+                dup 3 read_mem 1 pop 1 eq
+                assert error_id {Self::WRONG_RESPONSE_ENCODING}
+                dup 0 dup 3 push -1 mul add addi -3
+                dup 3 addi 2 read_mem 1 pop 1 eq
+                assert error_id {Self::WRONG_RESPONSE_ENCODING}
+                pick 3 write_mem 1 pop 1
+                pick 1 pop 1
+                return
+
+            {init_output}:
+                {&ld(&v_t)} {&ld(&v_out)} write_mem 1 {&st(&v_out_cursor)}
+                return
+
+            {sample_loop}: {&sample_loop_for(false)}
+            {sample_loop_out}: {&sample_loop_for(true)}
+            {accept}: {&accept_for(false)}
+            {accept_out}: {&accept_for(true)}
         );
-        let part_2 = triton_asm!(
-            // _ x *values -> _ [answer]
-            {compute_answer}:
-                {&st(&v_values)}
-                {&st(&v_x)}
-                {&ld(&v_has_pre)} skiz call {quotient_values}
-                {&ld(&v_has_pre)} push 0 eq skiz call {copy_values}
-                call {fold}
-                return
-
-            {copy_values}:
-                {&ld(&v_values)} addi 2 read_mem 3 pop 1 {&st(&v_f[0])}
-                {&ld(&v_values)} addi 5 read_mem 3 pop 1 {&st(&v_f[1])}
-                {&ld(&v_values)} addi 8 read_mem 3 pop 1 {&st(&v_f[2])}
-                {&ld(&v_values)} addi 11 read_mem 3 pop 1 {&st(&v_f[3])}
-                return
-
-            // Evaluate at alpha the polynomial of degree less than 4 that
-            // takes the values f_j at x·omega^j, using omega^2 = -1.
-            // _ -> _ [answer]
-            {fold}:
-                {&ld(&v_alpha)} {&ld(&v_x)} invert xb_mul {&st(&v_yp)}
-                {&ld(&v_f[0])} {&ld(&v_f[2])} xx_add {&st(&v_ta)}
-                {&ld(&v_f[1])} {&ld(&v_f[3])} xx_add {&st(&v_tb)}
-                {&ld(&v_f[0])} {&ld(&v_f[2])} {&neg} xx_add {&st(&v_tc)}
-                {&ld(&v_f[1])} {&ld(&v_f[3])} {&neg} xx_add
-                {&ld(&v_omega)} xb_mul {&st(&v_td)}
-
-                {&ld(&v_tc)} {&ld(&v_td)} xx_add
-                {&ld(&v_yp)} xx_mul {&ld(&v_ta)} {&ld(&v_tb)} {&neg} xx_add xx_add
-                {&ld(&v_yp)} xx_mul {&ld(&v_tc)} {&ld(&v_td)} {&neg} xx_add xx_add
-                {&ld(&v_yp)} xx_mul {&ld(&v_ta)} {&ld(&v_tb)} xx_add xx_add
-                push {BFieldElement::new(4).inverse()} xb_mul
-                return
-
-            // Quotient and degree-correct the values of the leaf.
-            {quotient_values}:
-                {&ld(&v_re)} {&ld(&v_e)} {&ld(&v_x)} pow xb_mul {&st(&v_xre)}
-
-                {&ld(&v_x)} {&st(&v_z)}
-                push 1 {&st(&v_omega_je)}
-                {&quotient_per_root}
-                return
-
-        );
-        let part_3 = triton_asm!(
-            // _ *v -> _ [f]
-            {quotient_at}:
-                // the claimed values a = A(z) and b = Z(z)
-                {&ld(&v_claim)} addi 5 read_mem 3 read_mem 3 pop 1
-                // _ *v [b] [a]
-
-                // sum += (A(gamma) - a)/(gamma - z),
-                // prod += (Z(gamma) - b)/(gamma - z)
-                {&ld(&v_gamma)} {&ld(&v_z)} push -1 mul add x_invert
-                dup 5 dup 5 dup 5 {&neg} {&ld(&v_ag)} xx_add
-                dup 5 dup 5 dup 5 xx_mul {&ld(&v_sum)} xx_add {&st(&v_sum)}
-                dup 8 dup 8 dup 8 {&neg} {&ld(&v_zg)} xx_add
-                xx_mul {&ld(&v_prod)} xx_add {&st(&v_prod)}
-                // _ *v [b] [a]
-
-                // (v - a) / b
-                {&neg} dup 6 addi 2 read_mem 3 pop 1 xx_add
-                pick 5 pick 5 pick 5 x_invert xx_mul
-                // _ *v [q]
-
-                // degree correction (1 - (r z)^e) / (1 - r z), or e if r z = 1
-                {&ld(&v_r)} {&ld(&v_z)} xb_mul {&neg} push 1 add
-                dup 2 dup 2 dup 2
-                push 0 eq swap 1 push 0 eq mul swap 1 push 0 eq mul
-                // _ *v [q] [d] (d == 0)
-                dup 0 skiz call {dc_degenerate}
-                push 0 eq skiz call {dc_regular}
-                xx_mul
-                pick 3 pop 1
-                return
-
-            // _ [d] -> _ [e]
-            {dc_degenerate}:
-                pop 3 {&ld(&v_e)} push 0 push 0 pick 2
-                return
-
-            // _ [d] -> _ [(1 - (r z)^e) / d]
-            {dc_regular}:
-                x_invert
-                {&ld(&v_xre)} {&ld(&v_omega_je)} xb_mul {&neg} push 1 add
-                xx_mul
-                return
-
-        );
+        let part_2 = [
+            unique_loop_for(&unique_loop_plain, &plain_leaf_label),
+            unique_loop_for(&unique_loop_quotiented, &quotiented_leaf_label),
+            triton_asm!({plain_leaf_label}: {&plain_leaf}),
+            triton_asm!({quotiented_leaf_label}: {&quotiented_leaf}),
+        ]
+        .concat();
         let part_4 = triton_asm!(
             // Collect the out-of-domain points and answers that are distinct
             // from all in-domain points and from each other.
@@ -1074,7 +1099,7 @@ impl BasicSnippet for StirVerify {
             // _ count u
             {dup_in_domain_loop}:
                 dup 1 dup 1 eq skiz return
-                {&region(Self::R_POINTS)} dup 1 add read_mem 1 pop 1
+                {&ld(&v_ybase)} dup 1 add read_mem 1 pop 1
                 push 0 push 0 pick 2
                 {&ld(&v_o)} {&xfe_eq}
                 {&ld(&v_dup)} add {&st(&v_dup)}
@@ -1084,7 +1109,7 @@ impl BasicSnippet for StirVerify {
             // _ n k
             {dup_ood_loop}:
                 dup 1 dup 1 eq skiz return
-                {&read_xfe_at(Self::R_OOD_NODES, 6, 0)}
+                {&ld(&v_oodbase)} dup 1 push 6 mul add addi 2 read_mem 3 pop 1
                 {&ld(&v_o)} {&xfe_eq}
                 {&ld(&v_dup)} add {&st(&v_dup)}
                 addi 1
@@ -1093,126 +1118,62 @@ impl BasicSnippet for StirVerify {
             // _ s k
             {append_ood}:
                 {&ld(&v_o)}
-                {&region(Self::R_OOD_NODES)} {&ld(&v_num_ood)} push 6 mul add
+                {&ld(&v_oodbase)} {&ld(&v_num_ood)} push 6 mul add
                 write_mem 3
                 {&ld(&v_ood_values)} dup 2 push 3 mul add addi 3 read_mem 3 pop 1
                 pick 3 write_mem 3 pop 1
                 {&ld(&v_num_ood)} addi 1 {&st(&v_num_ood)}
                 return
 
-        );
-        let part_5 = triton_asm!(
-            // Read Z, A and H of the quotient set from the secret input, check
-            // them at gamma, and split Z and A by residue class of the
-            // coefficient index modulo 4.
+            // Pad the quotient set to its size n, with the points m + X for
+            // m = 1, 2, … that are not in it, as `Stir::padding_points` does.
+            // Since they are not in the base field, only an out-of-domain
+            // point can equal one. Their values are the next proof item.
+            {padding}:
+                {&ld(&v_iter)} call {next_ood_values} {&st(&v_ood_values)}
+                {&ld(&v_round_ptr)} addi 2 read_mem 1 pop 1
+                {&ld(&v_count)} {&ld(&v_num_ood)} add push -1 mul add
+                {&ld(&v_ood_values)} read_mem 1 pop 1
+                eq assert error_id {Self::WRONG_NUM_PADDING_VALUES}
+                push 0 push 1
+                call {padding_loop}
+                pop 2
+                return
+
+            // _ j m, with j the number of padding points so far
+            {padding_loop}:
+                dup 1 {&ld(&v_ood_values)} read_mem 1 pop 1 eq skiz return
+                push 0 push 1 dup 2 {&st(&v_o)}
+                push 0 {&st(&v_dup)}
+                {&ld(&v_num_ood)} push 0 call {dup_ood_loop} pop 2
+                {&ld(&v_dup)} push 0 eq skiz call {append_padding}
+                addi 1
+                recurse
+
+            // _ j m -> _ (j + 1) m
+            {append_padding}:
+                swap 1 call {append_ood} addi 1 swap 1
+                return
+
+            // The quotient set of this round has n = count + num_ood points.
+            // Its interpolant A and the polynomial M of `ProofHints`, n
+            // coefficients each, follow in the stream; `finish` checks them.
             {precompute}:
                 {&ld(&v_count)} {&ld(&v_num_ood)} add {&st(&v_n)}
-                {&ld(&v_n)} addi 1 {&st(&v_e)}
-                {&ld(&v_e)} {&ld(&v_r)} call {xfe_pow} {&st(&v_re)}
-                {&region(Self::R_HINTS)} {&ld(&v_n)} push 3 mul add {&st(&v_abase)}
-                {&ld(&v_abase)} {&ld(&v_n)} push 3 mul add {&st(&v_hbase)}
 
-                {&zero_digest}
-                {&divine_into(Self::R_HINTS, triton_asm!({&ld(&v_n)} push 3 mul addi -1))}
-                {&absorb_quotient_set}
-                {&absorb(region(Self::R_OOD_NODES), triton_asm!({&ld(&v_num_ood)} push 6 mul))}
-                pop 2 {&st(&v_gamma)}
-
-                {&horner(region(Self::R_HINTS), ld(&v_n), true, &v_zg)}
-                {&horner(ld(&v_abase), ld(&v_n), false, &v_ag)}
-                {&horner(ld(&v_hbase), triton_asm!({&ld(&v_n)} addi -1), false, &v_hg)}
-
-                {&start_sums}
-                {&ld(&v_num_ood)} push 0 call {ood_node_loop} pop 2
-                {&ld(&v_prod)} {&ld(&v_zg)} {&xfe_eq}
-                assert error_id {Self::WRONG_ZEROFIER}
-                {&ld(&v_sum)} {&ld(&v_hg)} {&xfe_eq}
-                assert error_id {Self::WRONG_INTERPOLANT}
-                return
-
-            // Read the claimed values of A and Z at the 4 points w of each
-            // distinct queried leaf, and H_A = Σ (A - A(w))/(X - w) and
-            // H_Z = Σ (Z - Z(w))/(X - w). Check the claims at a new point
-            // gamma, which also depends on the previous gamma, and so on A and
-            // Z.
-            {claims_check}:
-                {&ld(&v_gamma)} push 0 push 0
-                {&divine_into(Self::R_CLAIMS, triton_asm!({&ld(&v_count)} push 8 mul))}
-                {&divine_into(Self::R_CLAIM_HINTS, triton_asm!({&ld(&v_n)} push 2 mul))}
-                {&absorb(region(Self::R_UNIQUE), ld(&v_count))}
-                pop 2 {&st(&v_gamma)}
-
-                {&horner(region(Self::R_HINTS), ld(&v_n), true, &v_zg)}
-                {&horner(ld(&v_abase), ld(&v_n), false, &v_ag)}
-                {&horner(region(Self::R_CLAIM_HINTS), ld(&v_n), false, &v_hg)}
-                {&horner(
-                    triton_asm!({&region(Self::R_CLAIM_HINTS)} {&ld(&v_n)} push 3 mul add),
-                    ld(&v_n),
-                    false,
-                    &v_hz
-                )}
-                push 0 push 0 push 0 {&st(&v_sum)}
-                push 0 push 0 push 0 {&st(&v_prod)}
-                return
-
-            // The sums of the claims, accumulated in `quotient_at`.
-            {claims_assert}:
-                {&ld(&v_sum)} {&ld(&v_hg)} {&xfe_eq}
-                assert error_id {Self::WRONG_CLAIMED_EVALUATION}
-                {&ld(&v_prod)} {&ld(&v_hz)} {&xfe_eq}
-                assert error_id {Self::WRONG_CLAIMED_EVALUATION}
-                return
-
-            // Read 5 words at a time into memory, and absorb them.
-            // _ *stop *ptr [d]
-            {divine_loop}:
-                dup 5 dup 7 eq skiz return
-                divine 5 dup 4 dup 4 dup 4 dup 4 dup 4
-                pick 15 write_mem 5 place 10 hash
-                recurse
-
-            // _ *stop *ptr [d]
-            {absorb_loop}:
-                dup 5 dup 7 eq skiz return
-                pick 5 read_mem 5 place 10 hash
-                recurse
-
-            // _ *stop *ptr [acc]
-            {horner_loop}:
-                dup 3 dup 5 eq skiz return
-                {&ld(&v_gamma)} xx_mul
-                pick 3 read_mem 3 place 6 xx_add
-                recurse
-
-            // _ m i
-            {in_domain_node_loop}:
-                dup 1 dup 1 eq skiz return
-                {&region(Self::R_POINTS)} dup 1 add read_mem 1 pop 1 push 0 push 0 pick 2
-                {&region(Self::R_ANSWERS)} dup 4 push 3 mul add addi 2 read_mem 3 pop 1
-                call {node_term}
-                addi 1
-                recurse
-
-            // _ n k
-            {ood_node_loop}:
-                dup 1 dup 1 eq skiz return
-                {&read_xfe_at(Self::R_OOD_NODES, 6, 0)}
-                {&region(Self::R_OOD_NODES)} dup 4 push 6 mul add addi 5 read_mem 3 pop 1
-                call {node_term}
-                addi 1
-                recurse
-
-            // prod *= gamma - p; sum += (A(gamma) - a)/(gamma - p)
-            // _ [p] [a] -> _
-            {node_term}:
-                {&neg} {&ld(&v_ag)} xx_add
-                pick 5 pick 5 pick 5 {&neg} {&ld(&v_gamma)} xx_add
-                dup 2 dup 2 dup 2 {&ld(&v_prod)} xx_mul {&st(&v_prod)}
-                x_invert xx_mul {&ld(&v_sum)} xx_add {&st(&v_sum)}
+                // record the round: num_ood, *ood, n, *A, *M
+                {&ld(&v_cursor)} {&ld(&v_n)} push 3 mul add
+                {&ld(&v_cursor)} {&ld(&v_n)} {&ld(&v_oodbase)} {&ld(&v_num_ood)}
+                {&region(Self::R_ROUNDS)} {&ld(&v_rho)} push 8 mul add
+                write_mem 5 pop 1
+                {&ld(&v_cursor)} {&ld(&v_n)} push 6 mul add {&st(&v_cursor)}
+                {&ld(&v_rho)} addi 1 {&st(&v_rho)}
+                {&ld(&v_oodbase)} {&ld(&v_num_ood)} push 6 mul add {&st(&v_oodbase)}
+                {&max(&v_maxlen, ld(&v_n))}
                 return
 
         );
-        let part_7 = triton_asm!(
+        let part_5 = triton_asm!(
             {final_round}:
                 call {sample_scalar_one} {&st(&v_alpha)}
                 {&ld(&v_iter)} call {next_polynomial} addi 1 {&st(&v_poly)}
@@ -1224,26 +1185,227 @@ impl BasicSnippet for StirVerify {
                 {&read_param(param::FINAL_NUM_QUERIES)}
                 call {process_queries}
 
-                // P(p_i) = a_i for all i, checked at gamma
-                {&ld(&v_poly)} read_mem 1 pop 1 {&st(&v_n)}
-                {&zero_digest}
-                {&divine_into(Self::R_HINTS, ld(&v_n))}
-                {&absorb(triton_asm!({&ld(&v_poly)} addi 1), triton_asm!({&ld(&v_n)} push 3 mul))}
-                {&absorb_quotient_set}
-                pop 2 {&st(&v_gamma)}
-                {&horner(triton_asm!({&ld(&v_poly)} addi 1), ld(&v_n), false, &v_ag)}
-                {&horner(region(Self::R_HINTS), ld(&v_n), false, &v_hg)}
-                {&start_sums}
-                {&ld(&v_sum)} {&ld(&v_hg)} {&xfe_eq}
+                // Σ (P - P(p))/(X - p) follows in the stream
+                {&ld(&v_cursor)} dup 0 {&st(&v_hf)}
+                {&ld(&v_poly)} read_mem 1 pop 1 push 3 mul add {&st(&v_cursor)}
+                {&max(&v_maxlen, triton_asm!({&ld(&v_poly)} read_mem 1 pop 1))}
+                return
+
+            // After the last challenge: absorb the stream of the proof hints
+            // into the sponge, squeeze gamma, and check all polynomials of the
+            // hints at gamma.
+            {finish}:
+                {&ld(&v_cursor)} {&ld(&v_stream)} push -1 mul add
+                addi 9 push 10 swap 1 div_mod pop 1 push 10 mul
+                {&ld(&v_stream)} add
+                push 0 push 0 push 0 push 0 {&ld(&v_stream)}
+                call {absorb_loop}
+                pop 5 pop 1
+                sponge_squeeze
+                {&st(&v_gamma)} pop 5 pop 2
+
+                {&ld(&v_gamma)} dup 2 dup 2 dup 2 xx_mul
+                dup 2 dup 2 dup 2 {&ld(&v_gamma)} xx_mul
+                push 4 xb_mul {&st(&v_c4)}
+                dup 2 dup 2 dup 2 xx_mul {&st(&v_g4)}
+
+                // 1, gamma, gamma^2, ...
+                {&region(Self::R_POWERS)} dup 0 {&ld(&v_maxlen)} push 3 mul add swap 1
+                push 0 push 0 push 1
+                call {powers_loop}
+                pop 5
+
+                {&ld(&v_rho)} push 0
+                call {check_round_loop}
+                pop 2
+                call {check_final}
+                return
+
+            // _ *end [4] *p
+            {absorb_loop}:
+                dup 5 dup 1 eq skiz return
+                sponge_absorb_mem
+                recurse
+
+            // _ *stop *p [acc]
+            {powers_loop}:
+                dup 4 dup 4 eq skiz return
+                dup 2 dup 2 dup 2 pick 6 write_mem 3 place 3
+                {&ld(&v_gamma)} xx_mul
+                recurse
+
+            // _ [acc] *a *b n -> _ [acc + Σ_{i<n} a_i b_i]
+            {dot}:
+                push 4 swap 1 div_mod
+                place 6 place 5
+                // _ r q [acc] *a *b
+                call {dot4_loop}
+                pick 5 pop 1
+                call {dot1_loop}
+                pop 2 pick 3 pop 1
+                return
+
+            // _ q [acc] *a *b
+            {dot4_loop}:
+                dup 5 push 0 eq skiz return
+                xx_dot_step xx_dot_step xx_dot_step xx_dot_step
+                pick 5 addi -1 place 5
+                recurse
+
+            // _ r [acc] *a *b
+            {dot1_loop}:
+                dup 5 push 0 eq skiz return
+                xx_dot_step
+                pick 5 addi -1 place 5
+                recurse
+
+            // Round rho: with G its quotient set, A and M from the stream, and
+            // w the points of the next call's leaves with quotient values q_w,
+            // Σ_{p ∈ G} (A(γ) - a_p)/(γ - p)
+            //     + Σ_w (A(γ) + q_w Z(γ) - g(w))/(γ - w) = M(γ),
+            // with Z(γ) = ∏_{p ∈ G} (γ - p). As a rational function of γ, the
+            // left side has a pole at p unless A(p) = a_p, and at w unless
+            // q_w = (g(w) - A(w))/Z(w).
+            // _ M rho
+            {check_round_loop}:
+                dup 1 dup 1 eq skiz return
+                {&region(Self::R_ROUNDS)} dup 1 push 8 mul add {&st(&v_rec)}
+                {&region(Self::R_CALLS)} dup 1 push 8 mul add {&st(&v_call)}
+
+                push 0 push 0 push 0 {&field_of(&v_rec, 3)} {&region(Self::R_POWERS)}
+                {&field_of(&v_rec, 2)} call {dot} {&st(&v_ag)}
+                push 0 push 0 push 0 {&field_of(&v_rec, 4)} {&region(Self::R_POWERS)}
+                {&field_of(&v_rec, 2)} call {dot} {&st(&v_mg)}
+
+                call {nodes}
+                {&field_of(&v_rec, 0)} push 0 call {ood_node_loop} pop 2
+                {&ld(&v_call)} addi 8 {&st(&v_call)}
+                call {w_points}
+
+                {&ld(&v_s1)} {&ld(&v_sw)} xx_add {&ld(&v_ag)} xx_mul
+                {&ld(&v_s2)} {&neg} xx_add
+                {&ld(&v_tq)} {&ld(&v_zg)} xx_mul xx_add
+                {&ld(&v_tv)} {&neg} xx_add
+                {&ld(&v_mg)} {&xfe_eq}
+                assert error_id {Self::WRONG_QUOTIENT_HINTS}
+                addi 1
+                recurse
+
+            // The final polynomial P agrees with the answers a_p at the points
+            // p of the final call: Σ (P(γ) - a_p)/(γ - p) = H(γ).
+            {check_final}:
+                {&region(Self::R_CALLS)} {&ld(&v_k)} addi -1 push 8 mul add {&st(&v_call)}
+                push 0 push 0 push 0 {&ld(&v_poly)} addi 1 {&region(Self::R_POWERS)}
+                {&ld(&v_poly)} read_mem 1 pop 1 call {dot} {&st(&v_ag)}
+                push 0 push 0 push 0 {&ld(&v_hf)} {&region(Self::R_POWERS)}
+                {&ld(&v_poly)} read_mem 1 pop 1 call {dot} {&st(&v_mg)}
+                call {nodes}
+                {&ld(&v_s1)} {&ld(&v_ag)} xx_mul
+                {&ld(&v_s2)} {&neg} xx_add
+                {&ld(&v_mg)} {&xfe_eq}
                 assert error_id {Self::FINAL_EVALUATION_MISMATCH}
                 return
+
+            // For the points y of the call at `v_call` and their answers a:
+            // Z(γ) = ∏ (γ - y), S1 = Σ 1/(γ - y), S2 = Σ a/(γ - y).
+            {nodes}:
+                {&field_of(&v_call, 1)} {&field_of(&v_call, 0)} add
+                {&field_of(&v_call, 1)}
+                {&region(Self::R_INV)}
+                push 0 push 0 push 1
+                push 0 push 0 push 0
+                call {node_loop}
+                {&st(&v_s1)} {&st(&v_zg)} pop 3
+                push 0 push 0 push 0 {&region(Self::R_INV)} {&field_of(&v_call, 3)}
+                {&field_of(&v_call, 0)} call {dot} {&st(&v_s2)}
+                return
+
+            // _ *y_stop *y *inv [Z] [S1]
+            {node_loop}:
+                dup 7 dup 9 eq skiz return
+                pick 7 read_mem 1 addi 2 place 8
+                {&ld(&v_gamma)} pick 3 push -1 mul add
+                // _ *y_stop *y *inv [Z] [S1] [γ - y]
+                dup 2 dup 2 dup 2 pick 11 pick 11 pick 11 xx_mul
+                place 8 place 8 place 8
+                x_invert
+                dup 2 dup 2 dup 2 pick 12 write_mem 3 place 9
+                xx_add
+                recurse
+
+            // The out-of-domain points p of the round at `v_rec`, with their
+            // answers a: Z(γ) *= γ - p, S1 += 1/(γ - p), S2 += a/(γ - p).
+            // _ num k
+            {ood_node_loop}:
+                dup 1 dup 1 eq skiz return
+                {&field_of(&v_rec, 1)} dup 1 push 6 mul add
+                dup 0 addi 2 read_mem 3 pop 1
+                {&neg} {&ld(&v_gamma)} xx_add
+                dup 2 dup 2 dup 2 {&ld(&v_zg)} xx_mul {&st(&v_zg)}
+                x_invert
+                dup 2 dup 2 dup 2 {&ld(&v_s1)} xx_add {&st(&v_s1)}
+                pick 3 addi 5 read_mem 3 pop 1 xx_mul
+                {&ld(&v_s2)} xx_add {&st(&v_s2)}
+                addi 1
+                recurse
+
+            // For the leaves of the call at `v_call`, with points x·ω^j:
+            // SW = Σ 1/(γ - x ω^j) = Σ 4γ³/(γ⁴ - x⁴), TQ = Σ q/(γ - x ω^j),
+            // and TV = Σ g(x ω^j)/(γ - x ω^j).
+            {w_points}:
+                {&field_of(&v_call, 6)} {&st(&v_omega_w)}
+                {&field_of(&v_call, 1)} {&field_of(&v_call, 0)} add
+                {&field_of(&v_call, 1)}
+                push 0 push 0 push 0
+                call {inverse_sum_loop}
+                {&ld(&v_c4)} xx_mul {&st(&v_sw)} pop 2
+
+                {&field_of(&v_call, 2)} {&field_of(&v_call, 0)} add
+                {&field_of(&v_call, 2)}
+                {&region(Self::R_INV)}
+                {&field_of(&v_call, 4)} addi 3
+                push 0 push 0 push 0
+                call {w_loop}
+                {&st(&v_tv)} pop 4
+
+                push 0 push 0 push 0 {&region(Self::R_INV)} {&field_of(&v_call, 5)}
+                {&field_of(&v_call, 0)} push 4 mul call {dot} {&st(&v_tq)}
+                return
+
+            // _ *y_stop *y [acc]
+            {inverse_sum_loop}:
+                dup 4 dup 4 eq skiz return
+                pick 3 read_mem 1 addi 2 place 4
+                {&ld(&v_g4)} pick 3 push -1 mul add x_invert xx_add
+                recurse
+
+            // _ *x_stop *x *inv *v [TV]
+            {w_loop}:
+                dup 6 dup 6 eq skiz return
+                pick 5 read_mem 1 addi 2 place 6
+                dup 0 {&ld(&v_omega_w)} mul
+                // _ *x_stop *x *inv *v [TV] x xω
+                {&ld(&v_gamma)} dup 4 push -1 mul add x_invert
+                pick 9 write_mem 3 place 6
+                {&ld(&v_gamma)} dup 3 push -1 mul add x_invert
+                pick 9 write_mem 3 place 6
+                {&ld(&v_gamma)} dup 4 add x_invert
+                pick 9 write_mem 3 place 6
+                {&ld(&v_gamma)} dup 3 add x_invert
+                pick 9 write_mem 3 place 6
+                pop 2
+                dup 4 addi -12 dup 4
+                xx_dot_step xx_dot_step xx_dot_step xx_dot_step
+                pop 2
+                pick 3 addi 14 place 3
+                recurse
 
             // _ n i
             {merkle_loop}:
                 dup 1 dup 1 eq skiz return
                 {&region(Self::R_MERKLE_TASKS)} dup 1 push 8 mul add addi 7
                 read_mem 5 read_mem 3 pop 1
-                // _ n i [root] height index *leaf
+                // _ n i [root] 1 node_index *leaf
                 // `hash_varlen` of the 12 words of the leaf, inlined.
                 // `sponge_absorb_mem` overwrites the 4 words below the pointer.
                 push 0 push 0 push 0 push 0 pick 4
@@ -1254,12 +1416,21 @@ impl BasicSnippet for StirVerify {
                 addi -2 sponge_absorb_mem
                 pop 5
                 sponge_squeeze pick 9 pick 9 pick 9 pick 9 pick 9 pop 5
-                call {merkle_verify}
+                // The node index is at least 2, and f < L by its mask.
+                call {merkle_traverse}
+                // _ n i [root] 1 1 [computed root]
+                pick 5 pop 1 pick 5 pop 1
+                assert_vector error_id {Self::WRONG_MERKLE_ROOT}
+                pop 5
                 addi 1
                 recurse
+
+            {merkle_traverse}:
+                merkle_step
+                recurse_or_return
         );
 
-        [part_0, part_1, part_2, part_3, part_4, part_5, part_7].concat()
+        [part_0, part_1, part_2, part_4, part_5].concat()
     }
 }
 
@@ -1311,7 +1482,6 @@ mod tests {
         log2_padded_height: u32,
         proof_stream: &ProofStream,
         digests: Vec<Digest>,
-        tokens: Vec<BFieldElement>,
         hints: ProofHints,
     ) -> (Program, NonDeterminism) {
         let mut library = Library::new();
@@ -1339,7 +1509,7 @@ mod tests {
             halt
             {&library.all_imports()}
         );
-        let nondeterminism = NonDeterminism::new(tokens)
+        let nondeterminism = NonDeterminism::default()
             .with_ram(memory)
             .with_digests(digests);
         (Program::new(&code), nondeterminism)
@@ -1351,15 +1521,13 @@ mod tests {
         let log2_padded_height = std::env::var("LPH").map_or(12, |v| v.parse().unwrap());
         let stir = stir_for(&stark(), log2_padded_height);
         let proof_stream = honest_proof_stream(&stir, 0);
-        let (digests, postscript) =
-            extract_nondeterministic_digests(&stir, &mut proof_stream.clone());
-        let tokens = nondeterministic_tokens(&postscript);
-        let map = ProofHints::new(&postscript);
+        let (digests, hints, _) = extract_nondeterminism(&stir, &mut proof_stream.clone());
         let (program, nondeterminism) =
-            program_and_nondeterminism(log2_padded_height, &proof_stream, digests, tokens, map);
+            program_and_nondeterminism(log2_padded_height, &proof_stream, digests, hints);
         println!(
-            "rounds (t, s): {:?}, final t: {}",
+            "rounds (t, s): {:?}, quotient sets: {:?}, final t: {}",
             stir.round_queries(),
+            stir.quotient_set_sizes(),
             stir.final_num_in_domain_queries()
         );
         // exclusive cycles and RAM rows per subroutine
@@ -1414,17 +1582,9 @@ mod tests {
         log2_padded_height: u32,
         proof_stream: &ProofStream,
         digests: Vec<Digest>,
-        tokens: Vec<BFieldElement>,
         hints: ProofHints,
     ) -> Result<VMState, InstructionError> {
-        run_tasm_with_hints_at(
-            log2_padded_height,
-            proof_stream,
-            digests,
-            tokens,
-            hints,
-            None,
-        )
+        run_tasm_with_hints_at(log2_padded_height, proof_stream, digests, hints, None)
     }
 
     /// [`run_tasm`], with the proof hints at the given address.
@@ -1432,9 +1592,28 @@ mod tests {
         log2_padded_height: u32,
         proof_stream: &ProofStream,
         digests: Vec<Digest>,
-        tokens: Vec<BFieldElement>,
         hints: ProofHints,
         hints_pointer: Option<BFieldElement>,
+    ) -> Result<VMState, InstructionError> {
+        let modify_memory = |_: &mut HashMap<_, _>| ();
+        run_tasm_with_memory(
+            log2_padded_height,
+            proof_stream,
+            digests,
+            hints,
+            hints_pointer,
+            &modify_memory,
+        )
+    }
+
+    /// [`run_tasm_with_hints_at`], with memory modified before the run.
+    fn run_tasm_with_memory(
+        log2_padded_height: u32,
+        proof_stream: &ProofStream,
+        digests: Vec<Digest>,
+        hints: ProofHints,
+        hints_pointer: Option<BFieldElement>,
+        modify_memory: &dyn Fn(&mut HashMap<BFieldElement, BFieldElement>),
     ) -> Result<VMState, InstructionError> {
         let mut library = Library::new();
         let derive = library.import(Box::new(DeriveStirFromStark { stark: stark() }));
@@ -1451,6 +1630,7 @@ mod tests {
         );
         let hints_pointer = hints_pointer.unwrap_or(end);
         hints.write_to_memory(&mut memory, hints_pointer);
+        modify_memory(&mut memory);
 
         let code = triton_asm!(
             sponge_init
@@ -1463,7 +1643,7 @@ mod tests {
             {&library.all_imports()}
         );
         let program = Program::new(&code);
-        let nondeterminism = NonDeterminism::new(tokens)
+        let nondeterminism = NonDeterminism::default()
             .with_ram(memory)
             .with_digests(digests);
         let mut vm_state = VMState::new(program, PublicInput::default(), nondeterminism);
@@ -1490,7 +1670,7 @@ mod tests {
         let stir = stir_for(&stark(), log2_padded_height);
         let proof_stream = honest_proof_stream(&stir, seed);
         let mut rust_stream = proof_stream.clone();
-        let (digests, postscript) = extract_nondeterministic_digests(&stir, &mut rust_stream);
+        let (digests, hints, postscript) = extract_nondeterminism(&stir, &mut rust_stream);
         let expected = postscript
             .first_round_indices()
             .iter()
@@ -1498,10 +1678,8 @@ mod tests {
             .zip_eq(postscript.partial_first_codeword.iter().copied())
             .collect_vec();
 
-        let tokens = nondeterministic_tokens(&postscript);
-
-        let map = ProofHints::new(&postscript);
-        let vm_state = run_tasm(log2_padded_height, &proof_stream, digests, tokens, map).unwrap();
+        let vm_state = run_tasm(log2_padded_height, &proof_stream, digests, hints).unwrap();
+        assert_eq!(empty_stack().len() + 1, vm_state.op_stack.stack.len());
         assert_revealed(&vm_state, &expected);
         vm_state
     }
@@ -1566,151 +1744,139 @@ mod tests {
         }
     }
 
-    /// Change one word of Z, of A and of H of the first round, and check that
-    /// the snippet rejects.
+    /// Change the hints in various ways, and check that the snippet rejects.
     #[test]
     fn wrong_hints_are_rejected() {
         let log2_padded_height = 12;
         let stir = stir_for(&stark(), log2_padded_height);
         let proof_stream = honest_proof_stream(&stir, 0);
-        let (digests, postscript) =
-            extract_nondeterministic_digests(&stir, &mut proof_stream.clone());
-        let tokens = nondeterministic_tokens(&postscript);
-        let map = ProofHints::new(&postscript);
-        let n = postscript.rounds[0].quotient_set.len();
-        let num_distinct = |round: usize| {
-            let indices = postscript.rounds[round].folded_queried_indices();
-            indices.unique().count().next_multiple_of(5)
-        };
-
-        // words are reversed in chunks of 5
-        let token_index = |word: usize| word / 5 * 5 + 4 - word % 5;
-        // a repeated index, two swapped indices, an index outside the domain
-        let repeat = |t: &mut Vec<BFieldElement>| t[token_index(0)] = t[token_index(1)];
-        let swap = |t: &mut Vec<BFieldElement>| t.swap(token_index(0), token_index(1));
-        let outside = |t: &mut Vec<BFieldElement>| t[token_index(1)] = bfe!(1_u64 << 31);
-        let modifications: [&TokenModification<'_>; 3] = [&repeat, &swap, &outside];
-        for (word, modify) in modifications.into_iter().enumerate() {
-            let error_id = StirVerify::WRONG_DISTINCT_INDICES;
-            let mut tokens = tokens.clone();
-            modify(&mut tokens);
-            let err = run_tasm(
-                log2_padded_height,
-                &proof_stream,
-                digests.clone(),
-                tokens,
-                map.clone(),
-            )
-            .unwrap_err();
-            let InstructionError::AssertionFailed(assertion) = err else {
-                panic!("word {word}: unexpected error: {err}");
-            };
-            assert_eq!(Some(error_id), assertion.id, "word {word}");
-        }
-
-        // a map without its entries, or with a wrong position
-        let wrong_maps = [
-            ProofHints {
-                words: HashMap::new(),
-                ..map.clone()
-            },
-            {
-                let mut map = map.clone();
-                let (&offset, _) = map.words.iter().find(|&(_, &k)| k == bfe!(1)).unwrap();
-                map.words.insert(offset, bfe!(0));
-                map
-            },
-        ];
-        for wrong_map in wrong_maps {
-            let err = run_tasm(
-                log2_padded_height,
-                &proof_stream,
-                digests.clone(),
-                tokens.clone(),
-                wrong_map,
-            )
-            .unwrap_err();
-            let InstructionError::AssertionFailed(assertion) = err else {
-                panic!("wrong map: unexpected error: {err}");
-            };
-            assert_eq!(Some(StirVerify::WRONG_DISTINCT_INDICES), assertion.id);
-        }
-
-        // hints that leave page 0, or wrap around the field
-        for address in [bfe!((1_u64 << 32) - map.len() + 1), bfe!(-1)] {
+        let (digests, hints, postscript) = extract_nondeterminism(&stir, &mut proof_stream.clone());
+        let assert_rejects = |hints: ProofHints, address, error_id, what: &str| {
             let err = run_tasm_with_hints_at(
                 log2_padded_height,
                 &proof_stream,
                 digests.clone(),
-                tokens.clone(),
-                map.clone(),
-                Some(address),
+                hints,
+                address,
             )
             .unwrap_err();
             let InstructionError::AssertionFailed(assertion) = err else {
-                panic!("hints at {address}: unexpected error: {err}");
+                panic!("{what}: unexpected error: {err}");
             };
-            assert_eq!(Some(StirVerify::PROOF_HINTS_OUTSIDE_PAGE_0), assertion.id);
+            assert_eq!(Some(error_id), assertion.id, "{what}");
+        };
+        let with_stream = |modify: &dyn Fn(&mut Vec<BFieldElement>)| {
+            let mut hints = hints.clone();
+            modify(&mut hints.stream);
+            hints
+        };
+
+        // a repeated index, two swapped indices, an index outside the domain
+        let repeat = |t: &mut Vec<BFieldElement>| t[0] = t[1];
+        let swap = |t: &mut Vec<BFieldElement>| t.swap(0, 1);
+        let outside = |t: &mut Vec<BFieldElement>| t[1] = bfe!(1_u64 << 31);
+        let modifications: [&TokenModification<'_>; 3] = [&repeat, &swap, &outside];
+        for modify in modifications {
+            let error_id = StirVerify::WRONG_DISTINCT_INDICES;
+            assert_rejects(with_stream(modify), None, error_id, "indices");
         }
 
-        let token_index = |word: usize| num_distinct(0) + token_index(word);
+        // a map without its entries, or with a wrong position
+        let without_entries = ProofHints {
+            map: HashMap::new(),
+            ..hints.clone()
+        };
+        let mut wrong_position = hints.clone();
+        let (&offset, _) = hints.map.iter().find(|&(_, &k)| k == bfe!(1)).unwrap();
+        wrong_position.map.insert(offset, bfe!(0));
+        for wrong_map in [without_entries, wrong_position] {
+            let error_id = StirVerify::WRONG_DISTINCT_INDICES;
+            assert_rejects(wrong_map, None, error_id, "map");
+        }
+
+        // hints that leave page 0, or wrap around the field
+        for address in [bfe!((1_u64 << 32) - hints.len() + 1), bfe!(-1)] {
+            let error_id = StirVerify::PROOF_HINTS_OUTSIDE_PAGE_0;
+            assert_rejects(hints.clone(), Some(address), error_id, "address");
+        }
+
+        // A and M of the first round, the quotient values of the second call,
+        // and the polynomial of the final round
+        let num_distinct = |k: usize| calls(&postscript).nth(k).unwrap().1.len();
+        let n = postscript.rounds[0].quotient_set.len();
+        let a = num_distinct(0);
+        let q = a + 6 * n + num_distinct(1);
+        let last = hints.stream.len() - 1;
         for (word, error_id) in [
-            (0, StirVerify::WRONG_ZEROFIER),
-            (3 * n - 1, StirVerify::WRONG_ZEROFIER),
-            (3 * n, StirVerify::WRONG_INTERPOLANT),
-            (6 * n - 2, StirVerify::WRONG_INTERPOLANT),
-            (6 * n, StirVerify::WRONG_INTERPOLANT),
-            (9 * n - 4, StirVerify::WRONG_INTERPOLANT),
+            (a, StirVerify::WRONG_QUOTIENT_HINTS),
+            (a + 3 * n - 1, StirVerify::WRONG_QUOTIENT_HINTS),
+            (a + 3 * n, StirVerify::WRONG_QUOTIENT_HINTS),
+            (a + 6 * n - 1, StirVerify::WRONG_QUOTIENT_HINTS),
+            (q, StirVerify::WRONG_QUOTIENT_HINTS),
+            (
+                q + 12 * num_distinct(1) - 1,
+                StirVerify::WRONG_QUOTIENT_HINTS,
+            ),
+            (last, StirVerify::FINAL_EVALUATION_MISMATCH),
         ] {
-            let mut tokens = tokens.clone();
-            tokens[token_index(word)] += bfe!(1);
-            let err = run_tasm(
-                log2_padded_height,
-                &proof_stream,
-                digests.clone(),
-                tokens,
-                map.clone(),
-            )
-            .unwrap_err();
-            let InstructionError::AssertionFailed(assertion) = err else {
-                panic!("word {word}: unexpected error: {err}");
-            };
-            assert_eq!(Some(error_id), assertion.id, "word {word}");
+            let hints = with_stream(&|t| t[word] += bfe!(1));
+            assert_rejects(hints, None, error_id, &format!("word {word}"));
         }
+    }
 
-        // the claims of round 2 follow the words of round 1
-        let claims_start = num_distinct(0) + (9 * n - 3).next_multiple_of(5) + num_distinct(1);
-        let num_leaves = postscript.rounds[1]
-            .folded_queried_indices()
-            .unique()
-            .count();
-        let hints_start = claims_start + (24 * num_leaves).next_multiple_of(5);
-        let token_index = |word: usize| token_index(word) - num_distinct(0);
-        for word in [
-            claims_start + token_index(0),
-            claims_start + token_index(3),
-            claims_start + token_index(24 * num_leaves - 1),
-            hints_start + token_index(0),
-            hints_start + token_index(6 * n - 1),
+    /// Change one size indicator of the first `StirResponse` in memory, and
+    /// check that the snippet rejects.
+    #[test]
+    fn non_canonical_responses_are_rejected() {
+        let log2_padded_height = 12;
+        let stir = stir_for(&stark(), log2_padded_height);
+        let proof_stream = honest_proof_stream(&stir, 0);
+        let (digests, hints, _) = extract_nondeterminism(&stir, &mut proof_stream.clone());
+
+        // the address of the item's size indicator
+        let mut memory = HashMap::new();
+        encode_to_memory(&mut memory, bfe!(0), &proof_stream);
+        let response = proof_stream
+            .items
+            .iter()
+            .find(|item| matches!(item, ProofItem::StirResponse(_)))
+            .unwrap();
+        let encoding = vec![response.clone()].encode()[1..].to_vec();
+        let item = (0..memory.len() as u64)
+            .find(|&a| {
+                (0..encoding.len() as u64).all(|i| memory[&bfe!(a + i)] == encoding[i as usize])
+            })
+            .unwrap();
+        let auth_size = encoding[3].value();
+        let leaves = item + 5 + auth_size;
+
+        for (offset, error_id) in [
+            (item, StirVerify::WRONG_RESPONSE_ENCODING),
+            (item + 1, StirVerify::WRONG_RESPONSE_ENCODING),
+            (item + 2, StirVerify::WRONG_RESPONSE_ENCODING),
+            (item + 3, StirVerify::WRONG_RESPONSE_ENCODING),
+            (item + 4, StirVerify::WRONG_RESPONSE_ENCODING),
+            (leaves - 1, StirVerify::WRONG_RESPONSE_ENCODING),
+            (leaves, StirVerify::WRONG_RESPONSE_ENCODING),
+            (leaves + 1, StirVerify::WRONG_LEAF_SIZE_INDICATOR),
+            (leaves + 2 + 14 * 5, StirVerify::WRONG_LEAF_LENGTH),
         ] {
-            let mut tokens = tokens.clone();
-            tokens[word] += bfe!(1);
-            let err = run_tasm(
+            let modify_memory = |memory: &mut HashMap<BFieldElement, BFieldElement>| {
+                *memory.get_mut(&bfe!(offset)).unwrap() += bfe!(1);
+            };
+            let err = run_tasm_with_memory(
                 log2_padded_height,
                 &proof_stream,
                 digests.clone(),
-                tokens,
-                map.clone(),
+                hints.clone(),
+                None,
+                &modify_memory,
             )
             .unwrap_err();
             let InstructionError::AssertionFailed(assertion) = err else {
-                panic!("token {word}: unexpected error: {err}");
+                panic!("offset {offset}: unexpected error: {err}");
             };
-            assert_eq!(
-                Some(StirVerify::WRONG_CLAIMED_EVALUATION),
-                assertion.id,
-                "token {word}"
-            );
+            assert_eq!(Some(error_id), assertion.id, "offset {offset}");
         }
     }
 
@@ -1721,9 +1887,7 @@ mod tests {
         let log2_padded_height = 12;
         let stir = stir_for(&stark(), log2_padded_height);
         let honest = honest_proof_stream(&stir, 0);
-        let (digests, postscript) = extract_nondeterministic_digests(&stir, &mut honest.clone());
-        let tokens = nondeterministic_tokens(&postscript);
-        let map = ProofHints::new(&postscript);
+        let (digests, hints, _) = extract_nondeterminism(&stir, &mut honest.clone());
 
         let mut modifications: Vec<Box<ProofModification>> = vec![];
         modifications.push(Box::new(|ps: &mut ProofStream| {
@@ -1795,6 +1959,30 @@ mod tests {
             }
         }));
 
+        // The padding values of a full round follow its response.
+        fn padding_values(ps: &mut ProofStream) -> impl Iterator<Item = &mut Vec<XFieldElement>> {
+            let after_response = ps
+                .items
+                .iter()
+                .map(|item| matches!(item, ProofItem::StirResponse(_)))
+                .collect_vec();
+            ps.items
+                .iter_mut()
+                .skip(1)
+                .zip(after_response)
+                .filter_map(|(item, after_response)| match item {
+                    ProofItem::StirOutOfDomainValues(v) if after_response => Some(v),
+                    _ => None,
+                })
+        }
+        modifications.push(Box::new(|ps: &mut ProofStream| {
+            padding_values(ps).next().unwrap().push(xfe!(1));
+        }));
+        modifications.push(Box::new(|ps: &mut ProofStream| {
+            let values = padding_values(ps).find(|v| !v.is_empty()).unwrap();
+            values[0] += xfe!(1);
+        }));
+
         for (i, modify) in modifications.iter().enumerate() {
             let mut proof_stream = honest.clone();
             modify(&mut proof_stream);
@@ -1804,8 +1992,7 @@ mod tests {
                 log2_padded_height,
                 &proof_stream,
                 digests.clone(),
-                tokens.clone(),
-                map.clone(),
+                hints.clone(),
             );
             assert!(tasm.is_err(), "modification {i}: tasm accepts");
         }

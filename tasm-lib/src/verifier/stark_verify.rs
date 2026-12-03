@@ -84,7 +84,7 @@ impl StarkVerify {
     /// with [`ProofHints::write_to_memory`], anywhere in page 0, and passes
     /// their address.
     pub fn proof_hints(&self, proof: &Proof, claim: &Claim) -> ProofHints {
-        self.replay_rust_verifier_transcript(proof, claim).2
+        self.replay_rust_verifier_transcript(proof, claim).1
     }
 
     /// The number of nondeterministic digests that will be
@@ -101,23 +101,9 @@ impl StarkVerify {
         self.extract_nondeterministic_digests(proof, claim).len()
     }
 
-    /// The number of nondeterministic individual tokens that will be consumed when
-    /// this snippet verifies the given (claim, proof) pair.
-    ///
-    /// These are the polynomials that the low-degree test checks at a random
-    /// point; see [`stir::nondeterministic_tokens`].
-    pub fn number_of_nondeterministic_tokens_consumed(
-        &self,
-        proof: &Proof,
-        claim: &Claim,
-    ) -> usize {
-        self.replay_rust_verifier_transcript(proof, claim).1.len()
-    }
-
     /// Prepares the non-determinism for verifying a STARK proof. Specifically,
     /// extracts the digests for traversing authentication paths and appends them
-    /// to nondeterministic digests, and appends the hints of the low-degree test
-    /// to the individual tokens. Leaves memory intact: the
+    /// to nondeterministic digests. Leaves memory intact: the
     /// [proof hints](Self::proof_hints) are the caller's to place.
     pub fn update_nondeterminism(
         &self,
@@ -125,9 +111,8 @@ impl StarkVerify {
         proof: &Proof,
         claim: &Claim,
     ) {
-        let (mut digests, mut tokens, _, _) = self.replay_rust_verifier_transcript(proof, claim);
+        let (mut digests, _, _) = self.replay_rust_verifier_transcript(proof, claim);
         nondeterminism.digests.append(&mut digests);
-        nondeterminism.individual_tokens.append(&mut tokens);
     }
 
     fn extract_nondeterministic_digests(&self, proof: &Proof, claim: &Claim) -> Vec<Digest> {
@@ -135,8 +120,8 @@ impl StarkVerify {
     }
 
     /// Replay the proof-stream operations of the Rust verifier, `Verifier::verify`,
-    /// in the same order. Returns the digests and the individual tokens that the
-    /// tasm verifier reads from `NonDeterminism`, the proof hints, and the sponge
+    /// in the same order. Returns the digests that the tasm verifier reads from
+    /// `NonDeterminism`, the proof hints, and the sponge
     /// state at the end
     /// of the transcript, which is the sponge state in which the Rust verifier ends
     /// on an accepted proof.
@@ -144,7 +129,7 @@ impl StarkVerify {
         &self,
         proof: &Proof,
         claim: &Claim,
-    ) -> (Vec<Digest>, Vec<BFieldElement>, ProofHints, Tip5) {
+    ) -> (Vec<Digest>, ProofHints, Tip5) {
         const NUM_DEEP_CODEWORD_COMPONENTS: usize = 4;
 
         fn extract_paths<R: BFieldCodec>(
@@ -249,10 +234,8 @@ impl StarkVerify {
 
         // STIR digests
         let stir = stir::stir_for(&self.stark, log2_padded_height);
-        let (stir_digests, postscript) =
-            stir::extract_nondeterministic_digests(&stir, &mut proof_stream);
-        let stir_tokens = stir::nondeterministic_tokens(&postscript);
-        let stir_hints = ProofHints::new(&postscript);
+        let (stir_digests, stir_hints, postscript) =
+            stir::extract_nondeterminism(&stir, &mut proof_stream);
         let indices = postscript.first_round_indices().to_vec();
         let tree_height = stir.initial_domain().len().ilog2();
 
@@ -320,7 +303,6 @@ impl StarkVerify {
 
         (
             [stir_digests, stark_digests].concat(),
-            stir_tokens,
             stir_hints,
             proof_stream.sponge,
         )
@@ -1538,15 +1520,14 @@ pub mod tests {
 
         // The two verifiers absorb the same values in the same order and
         // squeeze the same challenges, so their transcripts end in the same
-        // sponge state. The tasm verifier's transcript ends where it first
-        // re-initializes the sponge, to hash the revealed rows.
+        // sponge state. The tasm verifier's transcript ends where the STIR
+        // verifier absorbs its proof hints.
         let proof = *Proof::decode_from_memory(
             &non_determinism.ram,
             FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
         )
         .unwrap();
-        let (_, _, _, rust_sponge) =
-            snippet.replay_rust_verifier_transcript(&proof, &claim_for_proof);
+        let (_, _, rust_sponge) = snippet.replay_rust_verifier_transcript(&proof, &claim_for_proof);
         let tasm_sponge = sponge_at_end_of_transcript(vm_state);
         verify_sponge_equivalence(&Some(rust_sponge), &Some(tasm_sponge));
 
@@ -1561,22 +1542,19 @@ pub mod tests {
         (final_tasm_state.cycle_count as usize, inner_padded_height)
     }
 
-    /// Run the VM up to the second `sponge_init`, and return the sponge state
-    /// there. The first `sponge_init` starts the Fiat-Shamir transcript; the
-    /// second starts the hashing of the revealed rows.
+    /// Run the VM up to the point where the STIR verifier starts absorbing its
+    /// proof hints, after the last challenge, and return the sponge state
+    /// there.
     fn sponge_at_end_of_transcript(mut vm_state: VMState) -> Tip5 {
-        let mut num_sponge_inits = 0;
-        loop {
-            if vm_state.current_instruction().unwrap()
-                == triton_vm::isa::instruction::Instruction::SpongeInit
-            {
-                num_sponge_inits += 1;
-                if num_sponge_inits == 2 {
-                    return vm_state.sponge.unwrap();
-                }
-            }
+        let label = "tasmlib_verifier_stir_verify_finish";
+        while vm_state
+            .program
+            .label_for_address(vm_state.instruction_pointer as u64)
+            != label
+        {
             vm_state.step().unwrap();
         }
+        vm_state.sponge.unwrap()
     }
 
     #[macro_rules_attr::apply(test)]
