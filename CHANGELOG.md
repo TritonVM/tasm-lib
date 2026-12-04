@@ -3,6 +3,25 @@
 All notable changes are documented in this file.
 Lines marked “(!)” indicate a breaking change.
 
+## [9.1.1](https://github.com/TritonVM/tasm-lib/compare/v9.1.0..v9.1.1) - 2026-12-04
+
+### ✨ Features
+
+- Verify ML-DSA-44 signatures, with Keccak in slices
+- Add SHA3-256, SHA3-512, SHAKE128 and SHAKE256
+- Keccak + ML-DSA Verify (#171)
+
+## [9.1.0](https://github.com/TritonVM/tasm-lib/compare/v9.0.0..v9.1.0) - 2026-12-04
+
+### ⚙️ Miscellaneous
+
+- Upgrade to latest triton-vm, v9.1.0 ([76fb8d92](https://github.com/TritonVM/tasm-lib/commit/76fb8d92))
+- Release v9.1.0 ([19e3097a](https://github.com/TritonVM/tasm-lib/commit/19e3097a))
+
+### Devops
+
+- Fix Makefile ([c80dcd44](https://github.com/TritonVM/tasm-lib/commit/c80dcd44))
+
 ## [9.0.0](https://github.com/TritonVM/tasm-lib/compare/v8.0.0..v9.0.0) - 2026-09-29
 
 ### ✨ Features

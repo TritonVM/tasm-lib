@@ -1184,7 +1184,6 @@ mod tests {
     use fips204::traits::SerDes;
     use fips204::traits::Signer;
     use fips204::traits::Verifier;
-
     use proptest::collection::vec;
 
     use super::*;
