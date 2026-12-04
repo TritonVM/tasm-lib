@@ -56,7 +56,7 @@ run:
 # Get a stack trace upon kernel panic (may slow down implementation)
 test:
 	$(info RUSTFLAGS is $(RUSTFLAGS))
-	cargo test -- --test-threads=5
+	cargo nextest run
 
 bench:
 	$(info RUSTFLAGS is $(RUSTFLAGS))
@@ -66,7 +66,7 @@ bench-no-run:
 	$(info RUSTFLAGS is $(RUSTFLAGS))
 	cargo bench --no-run
 
-all: lint build test bench-no-run
+all: format clippy test bench-no-run
 
 # Run prove/verify on all produced snippets, one at a time. Will take a *long* time. Meant as a test of Triton-VM
 # more than a test of the snippets contained in this repo.
