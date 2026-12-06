@@ -6,9 +6,9 @@
 //! [`ProofHints`] from memory, both as produced by [`extract_nondeterminism`].
 //! With honest hints, it accepts exactly the proofs that [`Stir::verify`]
 //! accepts. It accepts a proof that [`Stir::verify`] rejects with probability
-//! at most (2n + 4m)/|F_ext| per evaluation of Tip5 that the prover spends,
-//! where n is the largest quotient set and m the largest number of revealed
-//! leaves of one round.
+//! at most (2n + km)/|F_ext| per evaluation of Tip5 that the prover spends,
+//! where n is the largest quotient set, m the largest number of revealed
+//! leaves of one round, and k the folding factor.
 
 use std::collections::HashMap;
 
@@ -40,9 +40,6 @@ pub const MIN_LOG2_PADDED_HEIGHT: u32 = 8;
 /// `triton_vm::stark::MAX_LOG2_PADDED_HEIGHT`, which is not public.
 pub const MAX_LOG2_PADDED_HEIGHT: u32 = 28;
 
-/// The folding factor the snippet is written for.
-const FOLDING_FACTOR: usize = 4;
-
 /// Word offsets into the parameters that [`DeriveStirFromStark`] writes.
 pub mod param {
     pub const DOMAIN_LENGTH: usize = 0;
@@ -61,10 +58,10 @@ pub mod param {
 
 /// The parameters of `stir`, as [`DeriveStirFromStark`] writes them to memory.
 pub fn parameter_words(stir: &Stir) -> Vec<BFieldElement> {
-    assert_eq!(FOLDING_FACTOR, stir.folding_factor());
+    let folding_factor = stir.folding_factor();
     // Every Merkle tree has height at least 1; see `StirVerify`'s `merkle_loop`.
     let final_domain_len = stir.initial_domain().len() >> stir.round_queries().len();
-    assert!(final_domain_len >= 2 * FOLDING_FACTOR);
+    assert!(final_domain_len >= 2 * folding_factor);
     let domain = stir.initial_domain();
     let mut words = vec![
         bfe!(domain.len() as u64),
@@ -89,11 +86,11 @@ pub fn parameter_words(stir: &Stir) -> Vec<BFieldElement> {
 }
 
 /// An upper bound on the number of words of [`ProofHints`] for `stir`: the
-/// map, and the stream with at most one index and, after the first call, 4
+/// map, and the stream with at most one index and, after the first call, k
 /// quotient values per query, 2 polynomials of n coefficients per full round,
 /// with n the size of the quotient set, the polynomial of the final round, and the padding.
 fn max_hints_len(stir: &Stir) -> u64 {
-    let map_len = stir.initial_domain().len() / 2;
+    let map_len = 2 * stir.initial_domain().len() / stir.folding_factor();
     let rounds = stir.round_queries();
     let calls = rounds
         .iter()
@@ -101,7 +98,7 @@ fn max_hints_len(stir: &Stir) -> u64 {
         .chain([stir.final_num_in_domain_queries()])
         .collect_vec();
     let indices = calls.iter().sum::<usize>();
-    let quotients = 12 * calls[1..].iter().sum::<usize>();
+    let quotients = 3 * stir.folding_factor() * calls[1..].iter().sum::<usize>();
     let polynomials = 6 * stir.quotient_set_sizes().iter().sum::<usize>();
     let last = 3 * (stir.final_degree() + 1);
     (map_len + indices + quotients + polynomials + last + 9) as u64
@@ -155,7 +152,7 @@ pub fn extract_nondeterminism(
             .queried_leafs
             .iter()
             .map(|leaf| Tip5::hash_varlen(&leaf.iter().flat_map(|x| x.coefficients).collect_vec()));
-        let tree_height = (domain.len() / FOLDING_FACTOR).ilog2();
+        let tree_height = (domain.len() / stir.folding_factor()).ilog2();
         let paths = MerkleTreeInclusionProof {
             tree_height,
             indexed_leafs: folded_indices.into_iter().zip(leaf_digests).collect(),
@@ -187,16 +184,20 @@ fn calls(postscript: &Postscript) -> impl Iterator<Item = (ArithmeticDomain, Vec
         )])
 }
 
-/// The points x·ω^j, j < 4, of the leaves with the given folded indices.
-fn leaf_points(domain: ArithmeticDomain, folded_indices: &[usize]) -> Vec<BFieldElement> {
+/// The points x·ω^j, j < k, of the leaves with the given folded indices.
+fn leaf_points(
+    domain: ArithmeticDomain,
+    folded_indices: &[usize],
+    folding_factor: usize,
+) -> Vec<BFieldElement> {
     let omega = domain
         .generator()
-        .mod_pow((domain.len() / FOLDING_FACTOR) as u64);
+        .mod_pow((domain.len() / folding_factor) as u64);
     folded_indices
         .iter()
         .flat_map(|&f| {
             let x = domain.offset() * domain.generator().mod_pow(f as u64);
-            (0..FOLDING_FACTOR as u64).map(move |j| x * omega.mod_pow(j))
+            (0..folding_factor as u64).map(move |j| x * omega.mod_pow(j))
         })
         .collect()
 }
@@ -240,7 +241,7 @@ fn sum_of_quotients(
 ///
 /// The stream follows the map. Per round, the distinct folded indices f_u, in
 /// order of first occurrence; after the first round, the values
-/// q = (g(w) - A(w))/Z(w) of the quotient at the 4 points w = x_u·ω^j of every
+/// q = (g(w) - A(w))/Z(w) of the quotient at the k points w = x_u·ω^j of every
 /// leaf u, where A interpolates the answers on the previous quotient set G and
 /// Z = ∏_{p ∈ G} (X - p); after each full round, the n coefficients of A, and
 /// the n coefficients of
@@ -249,7 +250,7 @@ fn sum_of_quotients(
 ///
 /// with w ranging over the points of the next round's leaves; after the final
 /// round, the coefficients of Σ (P - P(p))/(X - p), as many as the final
-/// polynomial P has, with p ranging over the final round's points x_u^4.
+/// polynomial P has, with p ranging over the final round's points x_u^k.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProofHints {
     map_len: u64,
@@ -261,11 +262,12 @@ impl ProofHints {
     /// The hints for the given postscript of [`Stir::verify`] and the
     /// responses of the proof.
     fn new(postscript: &Postscript, responses: &[StirResponse]) -> Self {
+        let folding_factor = postscript.final_round.folding_factor;
         let calls = calls(postscript).collect_vec();
-        let map_len = 2 * (calls[0].0.len() / FOLDING_FACTOR) as u64;
+        let map_len = 2 * (calls[0].0.len() / folding_factor) as u64;
         let mut map = HashMap::new();
         for (domain, indices) in &calls {
-            let base = (domain.len() / FOLDING_FACTOR) as u64;
+            let base = (domain.len() / folding_factor) as u64;
             for (k, &f) in indices.iter().enumerate() {
                 map.insert(base + f as u64, bfe!(k as u64));
             }
@@ -296,7 +298,7 @@ impl ProofHints {
                 let (a, z) = (Polynomial::new(a.clone()), Polynomial::new(z.clone()));
                 let (domain, indices) = &calls[k];
                 let values = responses[k].queried_leafs.iter().flatten();
-                leaf_points(*domain, indices)
+                leaf_points(*domain, indices, folding_factor)
                     .into_iter()
                     .zip_eq(values)
                     .map(|(w, &g)| {
@@ -334,7 +336,7 @@ impl ProofHints {
             .iter()
             .map(|&f| {
                 (domain.offset() * domain.generator().mod_pow(f as u64))
-                    .mod_pow(4)
+                    .mod_pow(folding_factor as u64)
                     .lift()
             })
             .collect_vec();
@@ -496,10 +498,49 @@ impl BasicSnippet for DeriveStirFromStark {
 /// of γ, the left side has a pole at p unless A(p) = a_p, and at w unless
 /// q_w = (g(w) - A(w))/Z(w). Clearing the denominators, a wrong hint passes
 /// with probability at most (2|G| + |W|)/|F_ext|.
+///
+/// The folding factor k is a compile-time parameter, a power of 2 of at least
+/// 4; [`stir_verify_for`] picks the one of a [`Stark`]. The parameters in
+/// memory must be those of a STIR instance with the same folding factor.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct StirVerify;
+pub struct StirVerify<const FOLDING_FACTOR: usize>;
 
-impl StirVerify {
+/// The [`StirVerify`] for the folding factor of `stark`.
+///
+/// # Panics
+///
+/// Panics if `stark` does not always use STIR, or if its folding factor is not
+/// one of 4, 8, 16, 32.
+pub fn stir_verify_for(stark: &Stark) -> Box<dyn BasicSnippet> {
+    assert_eq!(
+        Some(LdtChoice::Stir),
+        stark.ldt_choice,
+        "the tasm verifier supports STIR only"
+    );
+    // The folding factor does not depend on the padded height.
+    let stir = (MIN_LOG2_PADDED_HEIGHT..=MAX_LOG2_PADDED_HEIGHT)
+        .find_map(|h| stark.stir(1 << h).ok())
+        .expect("the STARK has STIR parameters for some padded height");
+    match stir.folding_factor() {
+        4 => Box::new(StirVerify::<4>),
+        8 => Box::new(StirVerify::<8>),
+        16 => Box::new(StirVerify::<16>),
+        32 => Box::new(StirVerify::<32>),
+        k => panic!("the tasm verifier does not support folding factor {k}"),
+    }
+}
+
+impl<const FOLDING_FACTOR: usize> StirVerify<FOLDING_FACTOR> {
+    const LOG2_FOLDING_FACTOR: u32 = {
+        assert!(FOLDING_FACTOR >= 4 && FOLDING_FACTOR.is_power_of_two());
+        FOLDING_FACTOR.ilog2()
+    };
+    /// The words of the values of a revealed leaf.
+    pub const LEAF_WORDS: usize = 3 * FOLDING_FACTOR;
+    /// The words of a revealed leaf in a `StirResponse`: its size indicator,
+    /// its length, and its values.
+    pub const LEAF_STRIDE: usize = Self::LEAF_WORDS + 2;
+
     pub const WRONG_NUM_OUT_OF_DOMAIN_VALUES: i128 = 681;
     pub const WRONG_NUM_REVEALED_LEAVES: i128 = 682;
     pub const WRONG_LEAF_SIZE_INDICATOR: i128 = 683;
@@ -520,13 +561,13 @@ impl StirVerify {
     /// The regions of one dynamically allocated page that hold the
     /// intermediate results. Each region holds at most `2^26` words.
     const REGION_SHIFT: u32 = 26;
-    /// Per call of `process_queries`, appended: the points x^4 of the leaves,
-    /// the points x, and the folded answers.
+    /// Per call of `process_queries`, appended: the pairs (x^k, x) of the
+    /// leaves, and the folded answers.
     const R_POINTS: u32 = 2;
-    const R_XS: u32 = 3;
     const R_ANSWERS: u32 = 4;
     const R_OOD_NODES: u32 = 5;
-    const R_MERKLE_TASKS: u32 = 6;
+    /// Per call: *leaf, *u, *u_end, L, root; 16 words each.
+    const R_MERKLE_CALLS: u32 = 6;
     /// Per call: count, *y, *x, *answers, *leafs, *q, omega.
     const R_CALLS: u32 = 7;
     /// Per full round: num_ood, *ood, n, *A, *M.
@@ -537,7 +578,7 @@ impl StirVerify {
     const R_INV: u32 = 10;
 }
 
-impl BasicSnippet for StirVerify {
+impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
     fn parameters(&self) -> Vec<(DataType, String)> {
         vec![
             (DataType::VoidPointer, "*vm_proof_iter".to_owned()),
@@ -555,10 +596,13 @@ impl BasicSnippet for StirVerify {
     }
 
     fn entrypoint(&self) -> String {
-        "tasmlib_verifier_stir_verify".to_owned()
+        format!("tasmlib_verifier_stir_verify_k{FOLDING_FACTOR}")
     }
 
     fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
+        let log2_folding_factor = Self::LOG2_FOLDING_FACTOR;
+        let leaf_words = Self::LEAF_WORDS;
+        let leaf_stride = Self::LEAF_STRIDE;
         let ep = self.entrypoint();
         let label = |name: &str| format!("{ep}_{name}");
 
@@ -581,7 +625,6 @@ impl BasicSnippet for StirVerify {
         let v_out = alloc(1);
         let v_out_done = alloc(1);
         let v_has_pre = alloc(1);
-        let v_num_tasks = alloc(1);
         let v_dom_len = alloc(1);
         let v_dom_off = alloc(1);
         let v_dom_gen = alloc(1);
@@ -599,14 +642,17 @@ impl BasicSnippet for StirVerify {
         let v_mask = alloc(1);
         let v_omega = alloc(1);
         let v_count = alloc(1);
-        let v_x = alloc(1);
-        // the weights of the 4 values of a leaf in the fold
-        let v_l = alloc(12);
+        // the weights z_j/(alpha - z_j) of the k values of a leaf in the fold,
+        // their common factor, and alpha^k
+        let v_l = alloc(leaf_words as u32);
+        let v_c = alloc(3);
+        let v_ak = alloc(3);
         let v_o = alloc(3);
         let v_dup = alloc(1);
         let v_num_ood = alloc(1);
         let v_n = alloc(1);
-        // the last 2 words of a leaf, then the padding of `hash_varlen`
+        // the last 3k mod 10 words of a leaf, then the padding of
+        // `hash_varlen`
         let v_leaf_tail = alloc(10);
         let v_poly = alloc(1);
         // the stream of the proof hints: its start, and the next word to read
@@ -619,7 +665,6 @@ impl BasicSnippet for StirVerify {
         let v_qcur = alloc(1);
         // the arrays of the current call, and the count of the previous one
         let v_ybase = alloc(1);
-        let v_xbase = alloc(1);
         let v_ansbase = alloc(1);
         let v_prev_count = alloc(1);
         let v_oodbase = alloc(1);
@@ -633,8 +678,8 @@ impl BasicSnippet for StirVerify {
         let v_rec = alloc(1);
         let v_omega_w = alloc(1);
         let v_gamma = alloc(3);
-        let v_g4 = alloc(3);
-        let v_c4 = alloc(3);
+        let v_gk = alloc(3);
+        let v_ck = alloc(3);
         let v_ag = alloc(3);
         let v_mg = alloc(3);
         let v_zg = alloc(3);
@@ -651,11 +696,49 @@ impl BasicSnippet for StirVerify {
             triton_asm!(push {v_scratch.read_address()} read_mem 1 pop 1 addi {offset})
         };
         let neg = triton_asm!(push -1 xb_mul);
-        // the weight L_j, at offset 3j of `v_l`
-        let st_l = |j: u64| triton_asm!(push {v_l.write_address() + bfe!(3 * j)} write_mem 3 pop 1);
+        let pow_k = (0..log2_folding_factor)
+            .flat_map(|_| triton_asm!(dup 0 mul))
+            .collect_vec();
+        let xx_pow_k = (0..log2_folding_factor)
+            .flat_map(|_| triton_asm!(dup 2 dup 2 dup 2 xx_mul))
+            .collect_vec();
+        let xx_dot_k = vec![triton_asm!(xx_dot_step); FOLDING_FACTOR].concat();
         let xfe_eq = triton_asm!(pick 3 eq place 4 pick 2 eq place 3 eq mul mul);
         // _ -> _ [field] of the record at the address in `a`
         let field_of = |a: &StaticAllocation, offset: usize| triton_asm!({&ld(a)} addi {offset} read_mem 1 pop 1);
+
+        // Absorb the 3k words of the leaf at the pointer on top of the stack,
+        // padded as `hash_varlen` pads: the last 3k mod 10 words are copied to
+        // `v_leaf_tail`, which holds the padding after them.
+        let rate = triton_vm::twenty_first::prelude::tip5::RATE;
+        let tail_len = leaf_words % rate;
+        let chunks = |n: usize| (0..n.div_ceil(5)).map(|i| (n - 5 * i).min(5)).collect_vec();
+        let leaf_tail_init = {
+            let padding = rate - tail_len;
+            let mut code = vec![triton_asm!(push 0); padding - 1].concat();
+            let start = v_leaf_tail.write_address() + bfe!(tail_len as u64);
+            code.extend(triton_asm!(push 1 push { start }));
+            for n in chunks(padding) {
+                code.extend(triton_asm!(write_mem { n }));
+            }
+            code.extend(triton_asm!(pop 1));
+            code
+        };
+        let mut leaf_hash = vec![triton_asm!(sponge_absorb_mem); leaf_words / rate].concat();
+        if tail_len > 0 {
+            leaf_hash.extend(triton_asm!(addi {tail_len - 1}));
+            for n in chunks(tail_len) {
+                leaf_hash.extend(triton_asm!(read_mem { n }));
+            }
+            leaf_hash.extend(triton_asm!(pop 1 push {v_leaf_tail.write_address()}));
+            for n in chunks(tail_len) {
+                leaf_hash.extend(triton_asm!(write_mem { n }));
+            }
+            leaf_hash.extend(triton_asm!(addi {-(tail_len as i64)}));
+        } else {
+            leaf_hash.extend(triton_asm!(pop 1 push {v_leaf_tail.write_address()}));
+        }
+        leaf_hash.extend(triton_asm!(sponge_absorb_mem));
 
         let round_loop = label("round_loop");
         let process_queries = label("process_queries");
@@ -680,6 +763,7 @@ impl BasicSnippet for StirVerify {
         let precompute = label("precompute");
         let final_round = label("final_round");
         let merkle_loop = label("merkle_loop");
+        let merkle_leaf_loop = label("merkle_leaf_loop");
         let merkle_traverse = label("merkle_traverse");
         let dequeue_response = label("dequeue_response");
         let finish = label("finish");
@@ -708,47 +792,54 @@ impl BasicSnippet for StirVerify {
             )
         };
 
-        // _ x *v -> _ *v, with *v the address of the leaf's first value:
-        // store x, and the weights L_j of the fold, L_0 = u(1 + y),
-        // L_1 = w(1 - omega y), L_2 = u(1 - y), L_3 = w(1 + omega y), with
-        // y = alpha/x, u = (1 + y²)/4, and w = (1 - y²)/4. That is the
-        // evaluation at alpha of the polynomial of degree less than 4 that
-        // takes the values f_j at x·omega^j, with omega^2 = -1.
-        let quarter = BFieldElement::new(4).inverse();
+        // _ x x^k *v -> _ *v, with *v the address of the leaf's first value:
+        // store the weights z_j/(alpha - z_j) of the fold, with z_j = x·omega^j,
+        // and their common factor c = (alpha^k/x^k - 1)/k. The fold, the
+        // evaluation at alpha of the polynomial of degree less than k that
+        // takes the values f_j at z_j, is c Σ f_j z_j/(alpha - z_j): the
+        // Lagrange basis polynomial of z_j for the zerofier X^k - x^k is
+        // (X^k - x^k) z_j / (k x^k (X - z_j)). If alpha = z_j, `x_invert`
+        // crashes the VM; alpha is uniform in the extension field.
+        let inv_k = BFieldElement::new(FOLDING_FACTOR as u64).inverse();
+        let weight_steps = (0..FOLDING_FACTOR as u64)
+            .flat_map(|j| {
+                triton_asm!(
+                    // _ *v omega z_j
+                    {&ld(&v_alpha)} dup 3 push -1 mul add x_invert
+                    dup 3 xb_mul
+                    push {v_l.write_address() + bfe!(3 * j)} write_mem 3 pop 1
+                    dup 1 mul
+                )
+            })
+            .collect_vec();
         let weights = triton_asm!(
-            pick 1 {&st(&v_x)}
-            {&ld(&v_alpha)} {&ld(&v_x)} invert xb_mul
-            dup 2 dup 2 dup 2 dup 5 dup 5 dup 5 xx_mul
-            dup 2 dup 2 dup 2 push 1 add push {quarter} xb_mul
-            pick 5 pick 5 pick 5 {&neg} push 1 add push {quarter} xb_mul
-            // _ *v [y] [u] [w]
-            dup 8 dup 8 dup 8 {&ld(&v_omega)} xb_mul
-            dup 2 dup 2 dup 2 push 1 add
-            dup 8 dup 8 dup 8 xx_mul {&st_l(3)}
-            {&neg} push 1 add xx_mul {&st_l(1)}
-            dup 5 dup 5 dup 5 push 1 add
-            dup 5 dup 5 dup 5 xx_mul {&st_l(0)}
-            pick 5 pick 5 pick 5 {&neg} push 1 add xx_mul {&st_l(2)}
+            pick 1 invert {&ld(&v_ak)} pick 3 xb_mul
+            push -1 add push {inv_k} xb_mul {&st(&v_c)}
+            pick 1 {&ld(&v_omega)} pick 1
+            {&weight_steps}
+            pop 2
         );
-        // _ -> _ z_j, the j-th point of the leaf, x·omega^j
-        // _ x *v -> _ [answer], for a leaf after a full round: Σ L_j q_j, with
-        // q_j the value of the quotient at x omega^j from the proof hints.
+        // _ x x^k *v -> _ [answer], for a leaf after a full round:
+        // c Σ q_j z_j/(alpha - z_j), with q_j the value of the quotient at z_j
+        // from the proof hints.
         let quotiented_leaf = triton_asm!(
             {&weights}
             pop 1
             push 0 push 0 push 0
-            {&ld(&v_qcur)} dup 0 addi 12 {&st(&v_qcur)}
+            {&ld(&v_qcur)} dup 0 addi {leaf_words} {&st(&v_qcur)}
             push {v_l.write_address()}
-            xx_dot_step xx_dot_step xx_dot_step xx_dot_step
+            {&xx_dot_k}
             pop 2
+            {&ld(&v_c)} xx_mul
             return
         );
-        // _ x *v -> _ [answer], for a leaf of the initial codeword
+        // _ x x^k *v -> _ [answer], for a leaf of the initial codeword
         let plain_leaf = triton_asm!(
             {&weights}
             push 0 push 0 push 0 pick 3 push {v_l.write_address()}
-            xx_dot_step xx_dot_step xx_dot_step xx_dot_step
+            {&xx_dot_k}
             pop 2
+            {&ld(&v_c)} xx_mul
             return
         );
         // _ count u
@@ -756,32 +847,23 @@ impl BasicSnippet for StirVerify {
             triton_asm!(
             {this}:
                 dup 1 dup 1 eq skiz return
-                {&ld(&v_leafs)} dup 1 push 14 mul add addi 1
+                {&ld(&v_leafs)} dup 1 push {leaf_stride} mul add addi 1
                 // _ count u *leaf
 
                 dup 0 addi 1 read_mem 2 pop 1
-                push 13 eq assert error_id {Self::WRONG_LEAF_SIZE_INDICATOR}
+                push {leaf_words + 1} eq assert error_id {Self::WRONG_LEAF_SIZE_INDICATOR}
                 push {FOLDING_FACTOR} eq assert error_id {Self::WRONG_LEAF_LENGTH}
 
-                // record the Merkle authentication for later
-                // root, 1, node index L + f, *leaf: see `merkle_loop`
-                {&ld(&v_root)}
-                push 1
-                {&ld(&v_upos)} dup 8 add read_mem 1 pop 1 {&ld(&v_folded_len)} add
-                dup 7 addi 2
-                {&region(Self::R_MERKLE_TASKS)} {&ld(&v_num_tasks)} push 8 mul add
-                write_mem 5 write_mem 3 pop 1
-                {&ld(&v_num_tasks)} addi 1 {&st(&v_num_tasks)}
 
                 // root of the query: x = offset · generator^f
                 {&ld(&v_upos)} dup 2 add read_mem 1 pop 1
                 {&ld(&v_dom_gen)} pow {&ld(&v_dom_off)} mul
-                dup 0 {&ld(&v_xbase)} dup 4 add write_mem 1 pop 1
-                dup 0 dup 0 mul dup 0 mul
-                {&ld(&v_ybase)} dup 4 add write_mem 1 pop 1
-                // _ count u *leaf x
+                // the pair (x^k, x) at *points + 2u
+                dup 0 {&pow_k}
+                dup 1 dup 1 {&ld(&v_ybase)} dup 6 dup 0 add add write_mem 2 pop 1
+                // _ count u *leaf x x^k
 
-                pick 1 addi 2
+                pick 2 addi 2
                 call {leaf}
                 {&ld(&v_ansbase)} dup 4 push 3 mul add write_mem 3 pop 1
 
@@ -816,8 +898,8 @@ impl BasicSnippet for StirVerify {
                 triton_asm!(
                     // _ *u map_L mask rem m idx f pos
                     // the value of the index: position j = idx / L of the
-                    // leaf at the position, at *leafs + 14 pos + 3 + 3 j
-                    dup 0 push 14 mul {&ld(&v_leafs)} add addi 5
+                    // leaf at the position, at *leafs + stride·pos + 3 + 3 j
+                    dup 0 push {leaf_stride} mul {&ld(&v_leafs)} add addi 5
                     {&ld(&v_folded_len)} dup 4 div_mod pop 1
                     push 3 mul add read_mem 3 pop 1
                     // _ *u map_L mask rem m idx f pos [value]
@@ -847,6 +929,17 @@ impl BasicSnippet for StirVerify {
                 return
             )
         };
+        // _ *inv *v [TV] z -> _ *inv' *v [TV] zω^k, with 1/(γ - zω^j) at
+        // *inv + 3j
+        let w_steps = (0..FOLDING_FACTOR)
+            .flat_map(|_| {
+                triton_asm!(
+                    {&ld(&v_gamma)} dup 3 push -1 mul add x_invert
+                    pick 8 write_mem 3 place 5
+                    {&ld(&v_omega_w)} mul
+                )
+            })
+            .collect_vec();
         let part_0 = triton_asm!(
             // BEFORE: _ *vm_proof_iter *stir_parameters *proof_hints
             // AFTER:  _ *revealed_indices_and_values
@@ -854,20 +947,17 @@ impl BasicSnippet for StirVerify {
                 {&st(&v_map)}
                 {&st(&v_params)}
                 {&st(&v_iter)}
-                push 0 push 0 push 0 push 0 push 0 push 0 push 0 push 1
-                push {v_leaf_tail.write_address() + bfe!(2)} write_mem 5 write_mem 3 pop 1
+                {&leaf_tail_init}
                 call {dyn_malloc} {&st(&v_scratch)}
                 call {dyn_malloc} {&st(&v_out)}
                 push 0 {&st(&v_out_done)}
                 push 0 {&st(&v_has_pre)}
-                push 0 {&st(&v_num_tasks)}
                 push 0 {&st(&v_num_ood)}
                 push 0 {&st(&v_k)}
                 push 0 {&st(&v_rho)}
                 push 0 {&st(&v_maxlen)}
                 push 0 {&st(&v_prev_count)}
                 {&region(Self::R_POINTS)} {&st(&v_ybase)}
-                {&region(Self::R_XS)} {&st(&v_xbase)}
                 {&region(Self::R_ANSWERS)} {&st(&v_ansbase)}
                 {&region(Self::R_OOD_NODES)} {&st(&v_oodbase)}
                 {&read_param(param::DOMAIN_LENGTH)} {&st(&v_dom_len)}
@@ -879,7 +969,7 @@ impl BasicSnippet for StirVerify {
                 {&read_param(param::MAX_HINTS_LEN)} add
                 split pop 1 push 0 eq
                 assert error_id {Self::PROOF_HINTS_OUTSIDE_PAGE_0}
-                {&ld(&v_map)} {&ld(&v_dom_len)} push 2 swap 1 div_mod pop 1 add
+                {&ld(&v_map)} {&ld(&v_dom_len)} push {FOLDING_FACTOR / 2} swap 1 div_mod pop 1 add
                 dup 0 {&st(&v_stream)} {&st(&v_cursor)}
                 {&read_param(param::DOMAIN_OFFSET)} {&st(&v_dom_off)}
                 {&read_param(param::DOMAIN_GENERATOR)} {&st(&v_dom_gen)}
@@ -896,7 +986,7 @@ impl BasicSnippet for StirVerify {
                 call {final_round}
                 call {finish}
 
-                {&ld(&v_num_tasks)} push 0
+                {&ld(&v_k)} push 0
                 call {merkle_loop}
                 pop 2
 
@@ -908,6 +998,7 @@ impl BasicSnippet for StirVerify {
                 dup 0 push 0 eq skiz return
 
                 call {sample_scalar_one} {&st(&v_alpha)}
+                {&ld(&v_alpha)} {&xx_pow_k} {&st(&v_ak)}
                 {&ld(&v_iter)} call {next_merkle_root}
                 addi {Digest::LEN - 1} read_mem {Digest::LEN} pop 1
                 {&st(&v_cur_root)}
@@ -946,11 +1037,10 @@ impl BasicSnippet for StirVerify {
                 call {dequeue_response} {&st(&v_leafs)}
 
                 // the arrays of this call follow those of the previous one
-                {&ld(&v_ybase)} {&ld(&v_prev_count)} add {&st(&v_ybase)}
-                {&ld(&v_xbase)} {&ld(&v_prev_count)} add {&st(&v_xbase)}
+                {&ld(&v_ybase)} {&ld(&v_prev_count)} push 2 mul add {&st(&v_ybase)}
                 {&ld(&v_ansbase)} {&ld(&v_prev_count)} push 3 mul add {&st(&v_ansbase)}
 
-                {&ld(&v_dom_len)} push 4 swap 1 div_mod pop 1
+                {&ld(&v_dom_len)} push {FOLDING_FACTOR} swap 1 div_mod pop 1
                 dup 0 {&st(&v_folded_len)}
                 dup 0 addi -1 {&st(&v_mask)}
                 pop 1
@@ -984,14 +1074,21 @@ impl BasicSnippet for StirVerify {
                 eq assert error_id {Self::WRONG_NUM_REVEALED_LEAVES}
                 push 1 {&st(&v_out_done)}
 
-                // After the first round, the 4 quotient values of every leaf
+                // After the first round, the k quotient values of every leaf
                 // follow.
                 {&ld(&v_cursor)} dup 0 {&st(&v_q)} {&st(&v_qcur)}
-                {&ld(&v_cursor)} {&ld(&v_count)} push 12 mul {&ld(&v_has_pre)} mul add
+                {&ld(&v_cursor)} {&ld(&v_count)} push {leaf_words} mul {&ld(&v_has_pre)} mul add
                 {&st(&v_cursor)}
 
-                // record the call
-                {&ld(&v_leafs)} {&ld(&v_ansbase)} {&ld(&v_xbase)} {&ld(&v_ybase)}
+                // record the Merkle authentication of the leaves, for
+                // `merkle_loop`: *leaf, *u, *u_end, L, root
+                {&ld(&v_folded_len)} {&ld(&v_upos)} {&ld(&v_count)} add
+                {&ld(&v_upos)} {&ld(&v_leafs)} addi 3 {&ld(&v_root)}
+                {&region(Self::R_MERKLE_CALLS)} {&ld(&v_k)} push 16 mul add
+                write_mem 5 write_mem 4 pop 1
+
+                // record the call; the points x^k and x interleave
+                {&ld(&v_leafs)} {&ld(&v_ansbase)} {&ld(&v_ybase)} addi 1 {&ld(&v_ybase)}
                 {&ld(&v_count)}
                 {&region(Self::R_CALLS)} {&ld(&v_k)} push 8 mul add
                 write_mem 5
@@ -1008,7 +1105,7 @@ impl BasicSnippet for StirVerify {
 
             // Dequeue the next proof item, a `StirResponse`, and return its
             // queried leaves. Like `DequeueNextAs`, but without visiting every
-            // leaf: with each leaf's size indicator 13 and length 4, which
+            // leaf: with each leaf's size indicator 3k + 1 and length k, which
             // `unique_loop` asserts for every leaf, the size indicators are
             // canonical exactly if the ones checked here are. The item is not
             // part of the Fiat-Shamir transcript.
@@ -1036,7 +1133,7 @@ impl BasicSnippet for StirVerify {
                 // _ *iter p *queried_leafs count size
                 push {Self::MAX_RESPONSE_LEN} dup 2 lt
                 assert error_id {Self::WRONG_RESPONSE_ENCODING}
-                pick 1 push 14 mul addi 1 dup 1 eq
+                pick 1 push {leaf_stride} mul addi 1 dup 1 eq
                 assert error_id {Self::WRONG_RESPONSE_ENCODING}
                 dup 1 add
                 // _ *iter p *queried_leafs *next_item
@@ -1099,7 +1196,7 @@ impl BasicSnippet for StirVerify {
             // _ count u
             {dup_in_domain_loop}:
                 dup 1 dup 1 eq skiz return
-                {&ld(&v_ybase)} dup 1 add read_mem 1 pop 1
+                {&ld(&v_ybase)} dup 1 dup 0 add add read_mem 1 pop 1
                 push 0 push 0 pick 2
                 {&ld(&v_o)} {&xfe_eq}
                 {&ld(&v_dup)} add {&st(&v_dup)}
@@ -1176,6 +1273,7 @@ impl BasicSnippet for StirVerify {
         let part_5 = triton_asm!(
             {final_round}:
                 call {sample_scalar_one} {&st(&v_alpha)}
+                {&ld(&v_alpha)} {&xx_pow_k} {&st(&v_ak)}
                 {&ld(&v_iter)} call {next_polynomial} addi 1 {&st(&v_poly)}
 
                 {&read_param(param::FINAL_DEGREE)} addi 2
@@ -1204,10 +1302,10 @@ impl BasicSnippet for StirVerify {
                 sponge_squeeze
                 {&st(&v_gamma)} pop 5 pop 2
 
-                {&ld(&v_gamma)} dup 2 dup 2 dup 2 xx_mul
-                dup 2 dup 2 dup 2 {&ld(&v_gamma)} xx_mul
-                push 4 xb_mul {&st(&v_c4)}
-                dup 2 dup 2 dup 2 xx_mul {&st(&v_g4)}
+                // gamma^k, and k gamma^(k - 1)
+                {&ld(&v_gamma)} {&xx_pow_k} {&st(&v_gk)}
+                {&ld(&v_gk)} {&ld(&v_gamma)} x_invert xx_mul
+                push {FOLDING_FACTOR} xb_mul {&st(&v_ck)}
 
                 // 1, gamma, gamma^2, ...
                 {&region(Self::R_POWERS)} dup 0 {&ld(&v_maxlen)} push 3 mul add swap 1
@@ -1309,7 +1407,7 @@ impl BasicSnippet for StirVerify {
             // For the points y of the call at `v_call` and their answers a:
             // Z(γ) = ∏ (γ - y), S1 = Σ 1/(γ - y), S2 = Σ a/(γ - y).
             {nodes}:
-                {&field_of(&v_call, 1)} {&field_of(&v_call, 0)} add
+                {&field_of(&v_call, 1)} {&field_of(&v_call, 0)} dup 0 add add
                 {&field_of(&v_call, 1)}
                 {&region(Self::R_INV)}
                 push 0 push 0 push 1
@@ -1323,7 +1421,7 @@ impl BasicSnippet for StirVerify {
             // _ *y_stop *y *inv [Z] [S1]
             {node_loop}:
                 dup 7 dup 9 eq skiz return
-                pick 7 read_mem 1 addi 2 place 8
+                pick 7 read_mem 1 addi 3 place 8
                 {&ld(&v_gamma)} pick 3 push -1 mul add
                 // _ *y_stop *y *inv [Z] [S1] [γ - y]
                 dup 2 dup 2 dup 2 pick 11 pick 11 pick 11 xx_mul
@@ -1350,17 +1448,17 @@ impl BasicSnippet for StirVerify {
                 recurse
 
             // For the leaves of the call at `v_call`, with points x·ω^j:
-            // SW = Σ 1/(γ - x ω^j) = Σ 4γ³/(γ⁴ - x⁴), TQ = Σ q/(γ - x ω^j),
+            // SW = Σ 1/(γ - x ω^j) = Σ kγ^(k-1)/(γ^k - x^k), TQ = Σ q/(γ - x ω^j),
             // and TV = Σ g(x ω^j)/(γ - x ω^j).
             {w_points}:
                 {&field_of(&v_call, 6)} {&st(&v_omega_w)}
-                {&field_of(&v_call, 1)} {&field_of(&v_call, 0)} add
+                {&field_of(&v_call, 1)} {&field_of(&v_call, 0)} dup 0 add add
                 {&field_of(&v_call, 1)}
                 push 0 push 0 push 0
                 call {inverse_sum_loop}
-                {&ld(&v_c4)} xx_mul {&st(&v_sw)} pop 2
+                {&ld(&v_ck)} xx_mul {&st(&v_sw)} pop 2
 
-                {&field_of(&v_call, 2)} {&field_of(&v_call, 0)} add
+                {&field_of(&v_call, 2)} {&field_of(&v_call, 0)} dup 0 add add
                 {&field_of(&v_call, 2)}
                 {&region(Self::R_INV)}
                 {&field_of(&v_call, 4)} addi 3
@@ -1369,60 +1467,60 @@ impl BasicSnippet for StirVerify {
                 {&st(&v_tv)} pop 4
 
                 push 0 push 0 push 0 {&region(Self::R_INV)} {&field_of(&v_call, 5)}
-                {&field_of(&v_call, 0)} push 4 mul call {dot} {&st(&v_tq)}
+                {&field_of(&v_call, 0)} push {FOLDING_FACTOR} mul call {dot} {&st(&v_tq)}
                 return
 
             // _ *y_stop *y [acc]
             {inverse_sum_loop}:
                 dup 4 dup 4 eq skiz return
-                pick 3 read_mem 1 addi 2 place 4
-                {&ld(&v_g4)} pick 3 push -1 mul add x_invert xx_add
+                pick 3 read_mem 1 addi 3 place 4
+                {&ld(&v_gk)} pick 3 push -1 mul add x_invert xx_add
                 recurse
 
             // _ *x_stop *x *inv *v [TV]
             {w_loop}:
                 dup 6 dup 6 eq skiz return
-                pick 5 read_mem 1 addi 2 place 6
-                dup 0 {&ld(&v_omega_w)} mul
-                // _ *x_stop *x *inv *v [TV] x xω
-                {&ld(&v_gamma)} dup 4 push -1 mul add x_invert
-                pick 9 write_mem 3 place 6
-                {&ld(&v_gamma)} dup 3 push -1 mul add x_invert
-                pick 9 write_mem 3 place 6
-                {&ld(&v_gamma)} dup 4 add x_invert
-                pick 9 write_mem 3 place 6
-                {&ld(&v_gamma)} dup 3 add x_invert
-                pick 9 write_mem 3 place 6
+                pick 5 read_mem 1 addi 3 place 6
+                // _ *x_stop *x *inv *v [TV] z, with z = x·ω^j
+                {&w_steps}
+                pop 1
+                dup 4 addi {-(leaf_words as i64)} dup 4
+                {&xx_dot_k}
                 pop 2
-                dup 4 addi -12 dup 4
-                xx_dot_step xx_dot_step xx_dot_step xx_dot_step
-                pop 2
-                pick 3 addi 14 place 3
+                pick 3 addi {leaf_stride} place 3
                 recurse
 
-            // _ n i
+        );
+        let part_6 = triton_asm!(
+            // _ n c, over the calls of `process_queries`
             {merkle_loop}:
                 dup 1 dup 1 eq skiz return
-                {&region(Self::R_MERKLE_TASKS)} dup 1 push 8 mul add addi 7
-                read_mem 5 read_mem 3 pop 1
-                // _ n i [root] 1 node_index *leaf
-                // `hash_varlen` of the 12 words of the leaf, inlined.
+                {&region(Self::R_MERKLE_CALLS)} dup 1 push 16 mul add addi 8
+                read_mem 5 read_mem 4 pop 1
+                call {merkle_leaf_loop}
+                pop 5 pop 4
+                addi 1
+                recurse
+
+            // _ L *u_end *u *leaf [root], with *leaf the leaf's first value
+            {merkle_leaf_loop}:
+                dup 6 dup 8 eq skiz return
+                push 1 dup 9 dup 8 read_mem 1 pop 1 add
+                // _ L *u_end *u *leaf [root] 1 (node index L + f)
+                // `hash_varlen` of the 3k words of the leaf, inlined.
                 // `sponge_absorb_mem` overwrites the 4 words below the pointer.
-                push 0 push 0 push 0 push 0 pick 4
+                push 0 push 0 push 0 push 0 dup 11
                 sponge_init
-                sponge_absorb_mem
-                addi 1 read_mem 2 pop 1
-                push {v_leaf_tail.write_address()} write_mem 2
-                addi -2 sponge_absorb_mem
+                {&leaf_hash}
                 pop 5
                 sponge_squeeze pick 9 pick 9 pick 9 pick 9 pick 9 pop 5
                 // The node index is at least 2, and f < L by its mask.
                 call {merkle_traverse}
-                // _ n i [root] 1 1 [computed root]
+                // _ L *u_end *u *leaf [root] 1 1 [computed root]
                 pick 5 pop 1 pick 5 pop 1
                 assert_vector error_id {Self::WRONG_MERKLE_ROOT}
-                pop 5
-                addi 1
+                pick 5 addi {leaf_stride} place 5
+                pick 6 addi 1 place 6
                 recurse
 
             {merkle_traverse}:
@@ -1430,7 +1528,7 @@ impl BasicSnippet for StirVerify {
                 recurse_or_return
         );
 
-        [part_0, part_1, part_2, part_4, part_5].concat()
+        [part_0, part_1, part_2, part_4, part_5, part_6].concat()
     }
 }
 
@@ -1451,8 +1549,23 @@ mod tests {
     type TokenModification<'a> = dyn Fn(&mut Vec<BFieldElement>) + 'a;
     type ProofModification = dyn Fn(&mut ProofStream);
 
+    /// For the error ids, which do not depend on the folding factor.
+    type Verify = StirVerify<16>;
+
+    /// The smallest log₂ of the padded height with at least one full round.
+    fn with_full_round() -> u32 {
+        (MIN_LOG2_PADDED_HEIGHT..=MAX_LOG2_PADDED_HEIGHT)
+            .find(|&h| !stir_for(&stark(), h).round_queries().is_empty())
+            .unwrap()
+    }
+
+    /// The STARK of the tests: STIR, with the log₂ of its folding factor from
+    /// the environment variable `LOG2_K` if it is set.
     fn stark() -> Stark {
-        let stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
+        let mut stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
+        if let Ok(log2_k) = std::env::var("LOG2_K") {
+            stark = stark.with_log2_stir_folding_factor(log2_k.parse().unwrap());
+        }
         if std::env::var("CONJECTURED").is_ok() {
             return stark.with_soundness(triton_vm::low_degree_test::ProximityRegime::Conjectured);
         }
@@ -1486,7 +1599,7 @@ mod tests {
     ) -> (Program, NonDeterminism) {
         let mut library = Library::new();
         let derive = library.import(Box::new(DeriveStirFromStark { stark: stark() }));
-        let verify = library.import(Box::new(StirVerify));
+        let verify = library.import(stir_verify_for(&stark()));
 
         let mut memory = HashMap::new();
         let vm_proof_iter_pointer = bfe!(0);
@@ -1617,7 +1730,7 @@ mod tests {
     ) -> Result<VMState, InstructionError> {
         let mut library = Library::new();
         let derive = library.import(Box::new(DeriveStirFromStark { stark: stark() }));
-        let verify = library.import(Box::new(StirVerify));
+        let verify = library.import(stir_verify_for(&stark()));
 
         let mut memory = HashMap::new();
         let vm_proof_iter_pointer = bfe!(0);
@@ -1747,7 +1860,7 @@ mod tests {
     /// Change the hints in various ways, and check that the snippet rejects.
     #[test]
     fn wrong_hints_are_rejected() {
-        let log2_padded_height = 12;
+        let log2_padded_height = with_full_round();
         let stir = stir_for(&stark(), log2_padded_height);
         let proof_stream = honest_proof_stream(&stir, 0);
         let (digests, hints, postscript) = extract_nondeterminism(&stir, &mut proof_stream.clone());
@@ -1777,7 +1890,7 @@ mod tests {
         let outside = |t: &mut Vec<BFieldElement>| t[1] = bfe!(1_u64 << 31);
         let modifications: [&TokenModification<'_>; 3] = [&repeat, &swap, &outside];
         for modify in modifications {
-            let error_id = StirVerify::WRONG_DISTINCT_INDICES;
+            let error_id = Verify::WRONG_DISTINCT_INDICES;
             assert_rejects(with_stream(modify), None, error_id, "indices");
         }
 
@@ -1790,13 +1903,13 @@ mod tests {
         let (&offset, _) = hints.map.iter().find(|&(_, &k)| k == bfe!(1)).unwrap();
         wrong_position.map.insert(offset, bfe!(0));
         for wrong_map in [without_entries, wrong_position] {
-            let error_id = StirVerify::WRONG_DISTINCT_INDICES;
+            let error_id = Verify::WRONG_DISTINCT_INDICES;
             assert_rejects(wrong_map, None, error_id, "map");
         }
 
         // hints that leave page 0, or wrap around the field
         for address in [bfe!((1_u64 << 32) - hints.len() + 1), bfe!(-1)] {
-            let error_id = StirVerify::PROOF_HINTS_OUTSIDE_PAGE_0;
+            let error_id = Verify::PROOF_HINTS_OUTSIDE_PAGE_0;
             assert_rejects(hints.clone(), Some(address), error_id, "address");
         }
 
@@ -1808,16 +1921,16 @@ mod tests {
         let q = a + 6 * n + num_distinct(1);
         let last = hints.stream.len() - 1;
         for (word, error_id) in [
-            (a, StirVerify::WRONG_QUOTIENT_HINTS),
-            (a + 3 * n - 1, StirVerify::WRONG_QUOTIENT_HINTS),
-            (a + 3 * n, StirVerify::WRONG_QUOTIENT_HINTS),
-            (a + 6 * n - 1, StirVerify::WRONG_QUOTIENT_HINTS),
-            (q, StirVerify::WRONG_QUOTIENT_HINTS),
+            (a, Verify::WRONG_QUOTIENT_HINTS),
+            (a + 3 * n - 1, Verify::WRONG_QUOTIENT_HINTS),
+            (a + 3 * n, Verify::WRONG_QUOTIENT_HINTS),
+            (a + 6 * n - 1, Verify::WRONG_QUOTIENT_HINTS),
+            (q, Verify::WRONG_QUOTIENT_HINTS),
             (
-                q + 12 * num_distinct(1) - 1,
-                StirVerify::WRONG_QUOTIENT_HINTS,
+                q + 3 * stir.folding_factor() * num_distinct(1) - 1,
+                Verify::WRONG_QUOTIENT_HINTS,
             ),
-            (last, StirVerify::FINAL_EVALUATION_MISMATCH),
+            (last, Verify::FINAL_EVALUATION_MISMATCH),
         ] {
             let hints = with_stream(&|t| t[word] += bfe!(1));
             assert_rejects(hints, None, error_id, &format!("word {word}"));
@@ -1828,7 +1941,7 @@ mod tests {
     /// check that the snippet rejects.
     #[test]
     fn non_canonical_responses_are_rejected() {
-        let log2_padded_height = 12;
+        let log2_padded_height = with_full_round();
         let stir = stir_for(&stark(), log2_padded_height);
         let proof_stream = honest_proof_stream(&stir, 0);
         let (digests, hints, _) = extract_nondeterminism(&stir, &mut proof_stream.clone());
@@ -1851,15 +1964,18 @@ mod tests {
         let leaves = item + 5 + auth_size;
 
         for (offset, error_id) in [
-            (item, StirVerify::WRONG_RESPONSE_ENCODING),
-            (item + 1, StirVerify::WRONG_RESPONSE_ENCODING),
-            (item + 2, StirVerify::WRONG_RESPONSE_ENCODING),
-            (item + 3, StirVerify::WRONG_RESPONSE_ENCODING),
-            (item + 4, StirVerify::WRONG_RESPONSE_ENCODING),
-            (leaves - 1, StirVerify::WRONG_RESPONSE_ENCODING),
-            (leaves, StirVerify::WRONG_RESPONSE_ENCODING),
-            (leaves + 1, StirVerify::WRONG_LEAF_SIZE_INDICATOR),
-            (leaves + 2 + 14 * 5, StirVerify::WRONG_LEAF_LENGTH),
+            (item, Verify::WRONG_RESPONSE_ENCODING),
+            (item + 1, Verify::WRONG_RESPONSE_ENCODING),
+            (item + 2, Verify::WRONG_RESPONSE_ENCODING),
+            (item + 3, Verify::WRONG_RESPONSE_ENCODING),
+            (item + 4, Verify::WRONG_RESPONSE_ENCODING),
+            (leaves - 1, Verify::WRONG_RESPONSE_ENCODING),
+            (leaves, Verify::WRONG_RESPONSE_ENCODING),
+            (leaves + 1, Verify::WRONG_LEAF_SIZE_INDICATOR),
+            (
+                leaves + 2 + (3 * stir.folding_factor() as u64 + 2) * 5,
+                Verify::WRONG_LEAF_LENGTH,
+            ),
         ] {
             let modify_memory = |memory: &mut HashMap<BFieldElement, BFieldElement>| {
                 *memory.get_mut(&bfe!(offset)).unwrap() += bfe!(1);
@@ -1884,7 +2000,7 @@ mod tests {
     /// proof. The digests are those of the honest proof.
     #[test]
     fn modified_proofs_are_rejected_by_both_verifiers() {
-        let log2_padded_height = 12;
+        let log2_padded_height = with_full_round();
         let stir = stir_for(&stark(), log2_padded_height);
         let honest = honest_proof_stream(&stir, 0);
         let (digests, hints, _) = extract_nondeterminism(&stir, &mut honest.clone());
@@ -1952,7 +2068,10 @@ mod tests {
             for item in &mut ps.items {
                 if let ProofItem::Polynomial(p) = item {
                     let mut coefficients = p.coefficients().to_vec();
-                    coefficients.resize(stir_for(&stark(), 12).final_degree() + 2, xfe!(1));
+                    coefficients.resize(
+                        stir_for(&stark(), with_full_round()).final_degree() + 2,
+                        xfe!(1),
+                    );
                     *p = Polynomial::new(coefficients);
                     return;
                 }

@@ -33,7 +33,6 @@ use crate::verifier::out_of_domain_points::OutOfDomainPoints;
 use crate::verifier::stir;
 use crate::verifier::stir::DeriveStirFromStark;
 use crate::verifier::stir::ProofHints;
-use crate::verifier::stir::StirVerify;
 use crate::verifier::vm_proof_iter::dequeue_next_as::DequeueNextAs;
 use crate::verifier::vm_proof_iter::drop::Drop;
 use crate::verifier::vm_proof_iter::new::New;
@@ -386,7 +385,7 @@ impl BasicSnippet for StarkVerify {
         let domain_offset_field = stir_parameter(stir::param::DOMAIN_OFFSET);
         let domain_generator_field = stir_parameter(stir::param::DOMAIN_GENERATOR);
 
-        let fri_verify = library.import(Box::new(StirVerify));
+        let fri_verify = library.import(stir::stir_verify_for(&self.stark));
 
         let get_challenges = library.import(Box::new(
             challenges::new_generic_dyn_claim::NewGenericDynClaim::tvm_challenges(
@@ -1528,7 +1527,7 @@ pub mod tests {
         )
         .unwrap();
         let (_, _, rust_sponge) = snippet.replay_rust_verifier_transcript(&proof, &claim_for_proof);
-        let tasm_sponge = sponge_at_end_of_transcript(vm_state);
+        let tasm_sponge = sponge_at_end_of_transcript(vm_state, &snippet.stark);
         verify_sponge_equivalence(&Some(rust_sponge), &Some(tasm_sponge));
 
         let (aet, _public_output) = VM::trace_execution(
@@ -1545,8 +1544,8 @@ pub mod tests {
     /// Run the VM up to the point where the STIR verifier starts absorbing its
     /// proof hints, after the last challenge, and return the sponge state
     /// there.
-    fn sponge_at_end_of_transcript(mut vm_state: VMState) -> Tip5 {
-        let label = "tasmlib_verifier_stir_verify_finish";
+    fn sponge_at_end_of_transcript(mut vm_state: VMState, stark: &Stark) -> Tip5 {
+        let label = format!("{}_finish", stir::stir_verify_for(stark).entrypoint());
         while vm_state
             .program
             .label_for_address(vm_state.instruction_pointer as u64)
