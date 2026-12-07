@@ -1920,8 +1920,8 @@ mod benches {
     #[macro_rules_attr::apply(test)]
     fn profile_small_default_stark() {
         let mut stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
-        if std::env::var("CONJECTURED").is_ok() {
-            stark = stark.with_soundness(triton_vm::low_degree_test::ProximityRegime::Conjectured);
+        if std::env::var("PROVEN").is_ok() {
+            stark = stark.with_soundness(triton_vm::low_degree_test::ProximityRegime::Proven);
         }
         let factorial_argument = std::env::var("FACT").map_or(3, |v| v.parse().unwrap());
         let (mut non_determinism, claim_for_proof, proof_hints_pointer) =

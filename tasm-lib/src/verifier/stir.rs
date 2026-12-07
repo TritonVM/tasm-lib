@@ -1531,14 +1531,15 @@ mod tests {
     }
 
     /// The STARK of the tests: STIR, with the log₂ of its folding factor from
-    /// the environment variable `LOG2_K` if it is set.
+    /// the environment variable `LOG2_K` if it is set, in the proven regime if
+    /// the environment variable `PROVEN` is set.
     fn stark() -> Stark {
         let mut stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
         if let Ok(log2_k) = std::env::var("LOG2_K") {
             stark = stark.with_log2_stir_folding_factor(log2_k.parse().unwrap());
         }
-        if std::env::var("CONJECTURED").is_ok() {
-            return stark.with_soundness(triton_vm::low_degree_test::ProximityRegime::Conjectured);
+        if std::env::var("PROVEN").is_ok() {
+            return stark.with_soundness(triton_vm::low_degree_test::ProximityRegime::Proven);
         }
         stark
     }
