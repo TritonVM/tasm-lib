@@ -111,8 +111,9 @@ fn max_hints_len(stir: &Stir) -> u64 {
 ///
 /// Panics if `stark` does not always use STIR.
 pub fn stir_for(stark: &Stark, log2_padded_height: u32) -> Stir {
-    assert_eq!(
-        Some(LdtChoice::Stir),
+    // Without a choice, `Stark::ldt` uses STIR.
+    assert_ne!(
+        Some(LdtChoice::Fri),
         stark.ldt_choice,
         "the tasm verifier supports STIR only"
     );
@@ -417,7 +418,8 @@ impl BasicSnippet for DeriveStirFromStark {
         let mut branches = vec![];
         for log2_padded_height in MIN_LOG2_PADDED_HEIGHT..=MAX_LOG2_PADDED_HEIGHT {
             // The Rust verifier rejects padded heights without parameters.
-            assert_eq!(Some(LdtChoice::Stir), self.stark.ldt_choice);
+            // Without a choice, `Stark::ldt` uses STIR.
+            assert_ne!(Some(LdtChoice::Fri), self.stark.ldt_choice);
             let Ok(stir) = self.stark.stir(1 << log2_padded_height) else {
                 continue;
             };
@@ -517,8 +519,9 @@ pub struct StirVerify<const FOLDING_FACTOR: usize>;
 /// Panics if `stark` does not always use STIR, or if its folding factor is not
 /// one of 4, 8, 16, 32.
 pub fn stir_verify_for(stark: &Stark) -> Box<dyn BasicSnippet> {
-    assert_eq!(
-        Some(LdtChoice::Stir),
+    // Without a choice, `Stark::ldt` uses STIR.
+    assert_ne!(
+        Some(LdtChoice::Fri),
         stark.ldt_choice,
         "the tasm verifier supports STIR only"
     );
@@ -1534,7 +1537,7 @@ mod tests {
     /// the environment variable `LOG2_K` if it is set, in the proven regime if
     /// the environment variable `PROVEN` is set.
     fn stark() -> Stark {
-        let mut stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
+        let mut stark = Stark::default();
         if let Ok(log2_k) = std::env::var("LOG2_K") {
             stark = stark.with_log2_stir_folding_factor(log2_k.parse().unwrap());
         }
