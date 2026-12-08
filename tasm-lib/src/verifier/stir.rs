@@ -8,7 +8,11 @@
 //! accepts. It accepts a proof that [`Stir::verify`] rejects with probability
 //! at most (2n + km)/|F_ext| per evaluation of Tip5 that the prover spends,
 //! where n is the largest quotient set, m the largest number of revealed
-//! leaves of one round, and k the folding factor.
+//! leaves of one round, and k the folding factor. With honest hints, it
+//! crashes on a proof that [`Stir::verify`] accepts only if the
+//! degree-correction challenge ψ of a round satisfies ψ·w = 1 for a point w
+//! that the next round reads, which has probability at most |L|/|F_ext| per
+//! round for its domain L.
 
 use std::collections::HashMap;
 
@@ -24,8 +28,10 @@ use triton_vm::proof_item::ProofItemVariant;
 use triton_vm::proof_stream::ProofStream;
 use triton_vm::stark::LdtChoice;
 use twenty_first::math::polynomial::Polynomial;
+use twenty_first::math::traits::PrimitiveRootOfUnity;
 use twenty_first::prelude::MerkleTreeInclusionProof;
 
+use crate::arithmetic::xfe::mod_pow_u32::XfeModPowU32;
 use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
 use crate::hashing::algebraic_hasher::sample_scalars::SampleScalars;
 use crate::library::StaticAllocation;
@@ -51,8 +57,8 @@ pub mod param {
     pub const NUM_ROUNDS: usize = 6;
     /// An upper bound on [`ProofHints::len`](super::ProofHints::len).
     pub const MAX_HINTS_LEN: usize = 7;
-    /// Followed by one triple `(in-domain queries, out-of-domain queries,
-    /// size of the quotient set)` per full round.
+    /// Followed by one pair `(in-domain queries, out-of-domain queries)` per
+    /// full round.
     pub const ROUNDS: usize = 8;
 }
 
@@ -63,6 +69,16 @@ pub fn parameter_words(stir: &Stir) -> Vec<BFieldElement> {
     let final_domain_len = stir.initial_domain().len() >> stir.round_queries().len();
     assert!(final_domain_len >= 2 * folding_factor);
     let domain = stir.initial_domain();
+    // `StirVerify` folds with the powers of this k-th root of unity as
+    // constants.
+    assert_eq!(
+        BFieldElement::primitive_root_of_unity(folding_factor as u64),
+        Some(
+            domain
+                .generator()
+                .mod_pow((domain.len() / folding_factor) as u64)
+        ),
+    );
     let mut words = vec![
         bfe!(domain.len() as u64),
         domain.offset(),
@@ -73,14 +89,9 @@ pub fn parameter_words(stir: &Stir) -> Vec<BFieldElement> {
         bfe!(stir.round_queries().len() as u64),
         bfe!(max_hints_len(stir)),
     ];
-    for ((in_domain, out_of_domain), size) in stir
-        .round_queries()
-        .into_iter()
-        .zip_eq(stir.quotient_set_sizes())
-    {
+    for (in_domain, out_of_domain) in stir.round_queries() {
         words.push(bfe!(in_domain as u64));
         words.push(bfe!(out_of_domain as u64));
-        words.push(bfe!(size as u64));
     }
     words
 }
@@ -88,7 +99,8 @@ pub fn parameter_words(stir: &Stir) -> Vec<BFieldElement> {
 /// An upper bound on the number of words of [`ProofHints`] for `stir`: the
 /// map, and the stream with at most one index and, after the first call, k
 /// quotient values per query, 2 polynomials of n coefficients per full round,
-/// with n the size of the quotient set, the polynomial of the final round, and the padding.
+/// with n ≤ t + s the size of the quotient set, and the polynomial of the
+/// final round.
 fn max_hints_len(stir: &Stir) -> u64 {
     let map_len = 2 * stir.initial_domain().len() / stir.folding_factor();
     let rounds = stir.round_queries();
@@ -99,7 +111,7 @@ fn max_hints_len(stir: &Stir) -> u64 {
         .collect_vec();
     let indices = calls.iter().sum::<usize>();
     let quotients = 3 * stir.folding_factor() * calls[1..].iter().sum::<usize>();
-    let polynomials = 6 * stir.quotient_set_sizes().iter().sum::<usize>();
+    let polynomials = 6 * rounds.iter().map(|&(t, s)| t + s).sum::<usize>();
     let last = 3 * (stir.final_degree() + 1);
     (map_len + indices + quotients + polynomials + last + 9) as u64
 }
@@ -560,7 +572,6 @@ impl<const FOLDING_FACTOR: usize> StirVerify<FOLDING_FACTOR> {
     pub const PROOF_HINTS_OUTSIDE_PAGE_0: i128 = 691;
     pub const WRONG_RESPONSE_ENCODING: i128 = 692;
     pub const WRONG_MERKLE_ROOT: i128 = 693;
-    pub const WRONG_NUM_PADDING_VALUES: i128 = 694;
 
     /// An upper bound on the number of leaves, and of digests, of a
     /// `StirResponse`, small enough that their sizes do not wrap around.
@@ -577,7 +588,7 @@ impl<const FOLDING_FACTOR: usize> StirVerify<FOLDING_FACTOR> {
     /// Per call: count, *records, *values, *q, ω^-1, alpha, alpha^k; 16
     /// words each.
     const R_CALLS: u32 = 7;
-    /// Per full round: num_ood, *ood, n, *A, *M.
+    /// Per full round: num_ood, *ood, n, *A, *M, ψ.
     const R_ROUNDS: u32 = 8;
 }
 
@@ -611,6 +622,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
 
         let dyn_malloc = library.import(Box::new(DynMalloc));
         let sample_scalar_one = library.import(Box::new(SampleScalarOne));
+        let xfe_pow = library.import(Box::new(XfeModPowU32));
         let sample_scalars = library.import(Box::new(SampleScalars));
         let dequeue = |library: &mut Library, proof_item| {
             library.import(Box::new(DequeueNextAs { proof_item }))
@@ -651,6 +663,12 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let v_num_ood = alloc(1);
         let v_n = alloc(1);
         let v_poly = alloc(1);
+        // the degree correction of the previous round: ψ, ψ^(n+1), n + 1,
+        // and ω^-(n+1)
+        let v_psi = alloc(3);
+        let v_pp = alloc(3);
+        let v_e1 = alloc(1);
+        let v_nu = alloc(1);
         // the stream of the proof hints: its start, and the next word to read
         let v_stream = alloc(1);
         let v_cursor = alloc(1);
@@ -725,9 +743,6 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let accept_out = label("accept_out");
         let init_output = label("init_output");
         let unique_loop = label("unique_loop");
-        let padding = label("padding");
-        let padding_loop = label("padding_loop");
-        let append_padding = label("append_padding");
         let collect_ood = label("collect_ood");
         let collect_ood_loop = label("collect_ood_loop");
         let dup_in_domain_loop = label("dup_in_domain_loop");
@@ -811,6 +826,52 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 push 0 push 0 push 0
                 {&fold_steps}
                 place 9 place 9 place 9 pop 5 pop 2
+            )
+        };
+        // The fold of a leaf of the previous round's degree-corrected word
+        // f = q·(1 - (ψX)^(n+1))/(1 - ψX), with quotient values q_j at
+        // z_j = x·ω^j: F = Σ q_j (1 - c_j) ω^j / ((a - ω^j)(1 - s ω^j)), with
+        // a = alpha/x, s = ψx and c_j = ψ^(n+1) z_j^(n+1), so that
+        // z_j/(alpha - z_j) = ω^j/(a - ω^j). The powers ω^j are constants.
+        // If a = ω^j or s ω^j = 1, `x_invert` crashes the VM. The steps walk
+        // the leaf backwards, from j = k - 1, and c_(j-1) = c_j ν with
+        // ν = ω^-(n+1).
+        // _ … [a] [s] ν [c] *p [F] -> _ … [a] [s] ν [c'] *p' [F']
+        let omega = BFieldElement::primitive_root_of_unity(FOLDING_FACTOR as u64).unwrap();
+        let dc_steps = (0..FOLDING_FACTOR)
+            .rev()
+            .flat_map(|j| {
+                let w = omega.mod_pow(j as u64);
+                let next_c = if j > 0 {
+                    triton_asm!(pick 6 pick 6 pick 6 dup 7 xb_mul place 6 place 6 place 6)
+                } else {
+                    vec![]
+                };
+                triton_asm!(
+                    dup 13 dup 13 dup 13 push {-w} add
+                    dup 13 dup 13 dup 13 push {-w} xb_mul push 1 add
+                    xx_mul x_invert
+                    dup 9 dup 9 dup 9 push -1 xb_mul push 1 add
+                    xx_mul push {w} xb_mul
+                    pick 6 read_mem 3 place 9
+                    xx_mul xx_add
+                    {&next_c}
+                )
+            })
+            .collect_vec();
+        // _ … *v x -> _ … [F], for the leaf with quotient values at *v and
+        // root x; with x on top, alpha's first word is at depth `a`.
+        let fold_dc = |a: usize| {
+            triton_asm!(
+                dup 0 invert dup {a + 3} dup {a + 3} dup {a + 3} pick 3 xb_mul
+                {&ld(&v_psi)} dup 6 xb_mul
+                {&ld(&v_nu)}
+                {&ld(&v_e1)} dup 8 push {omega.inverse()} mul pow
+                {&ld(&v_pp)} pick 3 xb_mul
+                dup 11 addi {leaf_words - 1}
+                push 0 push 0 push 0
+                {&dc_steps}
+                place 15 place 15 place 15 pop 5 pop 5 pop 3
             )
         };
         // _ … [F] -> _ …: store b = A(γ) - c F at *rec + 2, with
@@ -978,7 +1039,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 call {process_queries}
 
                 call {collect_ood}
-                call {padding}
+                call {sample_scalar_one} {&st(&v_psi)}
                 call {precompute}
                 push 1 {&st(&v_has_pre)}
 
@@ -986,7 +1047,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 {&ld(&v_dom_gen)} dup 0 mul {&st(&v_dom_gen)}
                 {&ld(&v_dom_off)} dup 0 dup 0 mul mul {&st(&v_dom_off)}
                 {&ld(&v_cur_root)} {&st(&v_root)}
-                {&ld(&v_round_ptr)} addi 3 {&st(&v_round_ptr)}
+                {&ld(&v_round_ptr)} addi 2 {&st(&v_round_ptr)}
 
                 addi -1
                 recurse
@@ -1178,47 +1239,18 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 {&ld(&v_num_ood)} addi 1 {&st(&v_num_ood)}
                 return
 
-            // Pad the quotient set to its size n, with the points m + X for
-            // m = 1, 2, … that are not in it, as `Stir::padding_points` does.
-            // Since they are not in the base field, only an out-of-domain
-            // point can equal one. Their values are the next proof item.
-            {padding}:
-                {&ld(&v_iter)} call {next_ood_values} {&st(&v_ood_values)}
-                {&ld(&v_round_ptr)} addi 2 read_mem 1 pop 1
-                {&ld(&v_count)} {&ld(&v_num_ood)} add push -1 mul add
-                {&ld(&v_ood_values)} read_mem 1 pop 1
-                eq assert error_id {Self::WRONG_NUM_PADDING_VALUES}
-                push 0 push 1
-                call {padding_loop}
-                pop 2
-                return
-
-            // _ j m, with j the number of padding points so far
-            {padding_loop}:
-                dup 1 {&ld(&v_ood_values)} read_mem 1 pop 1 eq skiz return
-                push 0 push 1 dup 2 {&st(&v_o)}
-                push 0 {&st(&v_dup)}
-                {&ld(&v_num_ood)} push 0 call {dup_ood_loop} pop 2
-                {&ld(&v_dup)} push 0 eq skiz call {append_padding}
-                addi 1
-                recurse
-
-            // _ j m -> _ (j + 1) m
-            {append_padding}:
-                swap 1 call {append_ood} addi 1 swap 1
-                return
-
             // The quotient set of this round has n = count + num_ood points.
             // Its interpolant A and the polynomial M of `ProofHints`, n
             // coefficients each, follow in the stream; `finish` checks them.
             {precompute}:
                 {&ld(&v_count)} {&ld(&v_num_ood)} add {&st(&v_n)}
 
-                // record the round: num_ood, *ood, n, *A, *M
+                // record the round: num_ood, *ood, n, *A, *M, ψ
+                {&ld(&v_psi)}
                 {&ld(&v_cursor)} {&ld(&v_n)} push 3 mul add
                 {&ld(&v_cursor)} {&ld(&v_n)} {&ld(&v_oodbase)} {&ld(&v_num_ood)}
                 {&region(Self::R_ROUNDS)} {&ld(&v_rho)} push 8 mul add
-                write_mem 5 pop 1
+                write_mem 5 write_mem 3 pop 1
                 {&ld(&v_cursor)} {&ld(&v_n)} push 6 mul add {&st(&v_cursor)}
                 {&ld(&v_rho)} addi 1 {&st(&v_rho)}
                 {&ld(&v_oodbase)} {&ld(&v_num_ood)} push 6 mul add {&st(&v_oodbase)}
@@ -1352,8 +1384,15 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 addi {leaf_stride} pick 1 addi {RECORD} place 1
                 recurse
 
+            // _ calls κ -> _ calls κ, after the degree correction of the
+            // previous round into ψ, ψ^(n+1), n + 1 and ω^-(n+1)
             // _ [alpha^k] [alpha] ωi *end *rec *f *q
             {quotiented_leaves}:
+                {&region(Self::R_ROUNDS)} dup 1 addi -1 push 8 mul add
+                dup 0 addi 7 read_mem 3 pop 1 {&st(&v_psi)}
+                addi 2 read_mem 1 pop 1 addi 1 {&st(&v_e1)}
+                {&ld(&v_e1)} push {omega.inverse()} pow {&st(&v_nu)}
+                {&ld(&v_e1)} {&ld(&v_psi)} call {xfe_pow} {&st(&v_pp)}
                 push 0 push 0 push 0 {&st(&v_w)}
                 {&ld(&v_call)} addi 10 read_mem 3 pop 1
                 {&ld(&v_call)} addi 7 read_mem 3 pop 1
@@ -1378,7 +1417,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 dup 3 dup 3 eq skiz return
                 dup 0 dup 3 read_mem 1 pop 1
                 // _ [ak] [alpha] ωi *end *rec *f *q *q x
-                {&fold(7, 6)}
+                {&fold_dc(7)}
                 // _ [ak] [alpha] ωi *end *rec *f *q [F]
                 {&answer(5, 11)}
                 // _ [ak] [alpha] ωi *end *rec *f *q
@@ -1613,9 +1652,8 @@ mod tests {
         let (program, nondeterminism) =
             program_and_nondeterminism(log2_padded_height, &proof_stream, digests, hints);
         println!(
-            "rounds (t, s): {:?}, quotient sets: {:?}, final t: {}",
+            "rounds (t, s): {:?}, final t: {}",
             stir.round_queries(),
-            stir.quotient_set_sizes(),
             stir.final_num_in_domain_queries()
         );
         // exclusive cycles and RAM rows per subroutine
@@ -2051,30 +2089,6 @@ mod tests {
                     return;
                 }
             }
-        }));
-
-        // The padding values of a full round follow its response.
-        fn padding_values(ps: &mut ProofStream) -> impl Iterator<Item = &mut Vec<XFieldElement>> {
-            let after_response = ps
-                .items
-                .iter()
-                .map(|item| matches!(item, ProofItem::StirResponse(_)))
-                .collect_vec();
-            ps.items
-                .iter_mut()
-                .skip(1)
-                .zip(after_response)
-                .filter_map(|(item, after_response)| match item {
-                    ProofItem::StirOutOfDomainValues(v) if after_response => Some(v),
-                    _ => None,
-                })
-        }
-        modifications.push(Box::new(|ps: &mut ProofStream| {
-            padding_values(ps).next().unwrap().push(xfe!(1));
-        }));
-        modifications.push(Box::new(|ps: &mut ProofStream| {
-            let values = padding_values(ps).find(|v| !v.is_empty()).unwrap();
-            values[0] += xfe!(1);
         }));
 
         for (i, modify) in modifications.iter().enumerate() {
