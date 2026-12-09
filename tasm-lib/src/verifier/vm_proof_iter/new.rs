@@ -145,6 +145,27 @@ mod tests {
     use crate::test_prelude::*;
     use crate::verifier::vm_proof_iter::shared::vm_proof_iter_struct::VmProofIter;
 
+    #[test]
+    fn proof_item_counts_agree_with_triton_vm() {
+        use crate::verifier::stir;
+
+        let stark = Stark::default();
+        for log2_padded_height in stir::MIN_LOG2_PADDED_HEIGHT..=stir::MAX_LOG2_PADDED_HEIGHT {
+            let padded_height = 1 << log2_padded_height;
+            let Ok(num_items) = stark.num_proof_items(padded_height) else {
+                continue;
+            };
+            let num_rounds = stark.stir(padded_height).unwrap().round_queries().len();
+            let expected =
+                NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS + NUM_PROOF_ITEMS_PER_LDT_ROUND * num_rounds;
+            assert_eq!(
+                expected, num_items,
+                "log₂ of padded height: {log2_padded_height}"
+            );
+            assert!(num_items <= New::MAX_NUM_PROOF_ITEMS);
+        }
+    }
+
     #[macro_rules_attr::apply(test)]
     fn vm_proof_iter_new_pbt() {
         ShadowedFunction::new(New).test()
