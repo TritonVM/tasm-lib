@@ -73,7 +73,7 @@ impl BasicSnippet for Div2 {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x1cc3e95b309a1a27.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xebba1292a6345f90.into());
         sign_offs
     }
 }

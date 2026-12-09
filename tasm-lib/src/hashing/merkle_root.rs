@@ -198,7 +198,7 @@ impl BasicSnippet for MerkleRoot {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x1d8d4fc6e12d0831.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x487441323a79ec13.into());
         sign_offs
     }
 }

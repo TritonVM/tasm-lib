@@ -124,7 +124,7 @@ impl BasicSnippet for OverflowingSub {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x660a4a11564e5475.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xfc52ab44afd9bc57.into());
         sign_offs
     }
 }
