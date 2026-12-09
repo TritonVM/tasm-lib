@@ -124,9 +124,8 @@ fn max_hints_len(stir: &Stir) -> u64 {
 /// Panics if `stark` does not always use STIR.
 pub fn stir_for(stark: &Stark, log2_padded_height: u32) -> Stir {
     // Without a choice, `Stark::ldt` uses STIR.
-    assert_ne!(
-        Some(LdtChoice::Fri),
-        stark.ldt_choice,
+    assert!(
+        matches!(stark.ldt_choice, None | Some(LdtChoice::Stir)),
         "the tasm verifier supports STIR only"
     );
     stark.stir(1 << log2_padded_height).unwrap()
@@ -431,7 +430,10 @@ impl BasicSnippet for DeriveStirFromStark {
         for log2_padded_height in MIN_LOG2_PADDED_HEIGHT..=MAX_LOG2_PADDED_HEIGHT {
             // The Rust verifier rejects padded heights without parameters.
             // Without a choice, `Stark::ldt` uses STIR.
-            assert_ne!(Some(LdtChoice::Fri), self.stark.ldt_choice);
+            assert!(matches!(
+                self.stark.ldt_choice,
+                None | Some(LdtChoice::Stir)
+            ));
             let Ok(stir) = self.stark.stir(1 << log2_padded_height) else {
                 continue;
             };
@@ -532,9 +534,8 @@ pub struct StirVerify<const FOLDING_FACTOR: usize>;
 /// one of 4, 8, 16, 32.
 pub fn stir_verify_for(stark: &Stark) -> Box<dyn BasicSnippet> {
     // Without a choice, `Stark::ldt` uses STIR.
-    assert_ne!(
-        Some(LdtChoice::Fri),
-        stark.ldt_choice,
+    assert!(
+        matches!(stark.ldt_choice, None | Some(LdtChoice::Stir)),
         "the tasm verifier supports STIR only"
     );
     // The folding factor does not depend on the padded height.
