@@ -102,18 +102,21 @@ pub fn parameter_words(stir: &Stir) -> Vec<BFieldElement> {
 /// with n ≤ t + s the size of the quotient set, and the polynomial of the
 /// final round.
 fn max_hints_len(stir: &Stir) -> u64 {
-    let map_len = 2 * stir.initial_domain().len() / stir.folding_factor();
+    // u64, not usize: on 32-bit targets, twice the domain length overflows
+    let u = |x: usize| x as u64;
+    let k = u(stir.folding_factor());
+    let map_len = 2 * u(stir.initial_domain().len()) / k;
     let rounds = stir.round_queries();
     let calls = rounds
         .iter()
-        .map(|&(t, _)| t)
-        .chain([stir.final_num_in_domain_queries()])
+        .map(|&(t, _)| u(t))
+        .chain([u(stir.final_num_in_domain_queries())])
         .collect_vec();
-    let indices = calls.iter().sum::<usize>();
-    let quotients = 3 * stir.folding_factor() * calls[1..].iter().sum::<usize>();
-    let polynomials = 6 * rounds.iter().map(|&(t, s)| t + s).sum::<usize>();
-    let last = 3 * (stir.final_degree() + 1);
-    (map_len + indices + quotients + polynomials + last + 9) as u64
+    let indices = calls.iter().sum::<u64>();
+    let quotients = 3 * k * calls[1..].iter().sum::<u64>();
+    let polynomials = 6 * rounds.iter().map(|&(t, s)| u(t) + u(s)).sum::<u64>();
+    let last = 3 * (u(stir.final_degree()) + 1);
+    map_len + indices + quotients + polynomials + last + 9
 }
 
 /// The STIR instance that `stark` uses for the given log₂ of the padded
