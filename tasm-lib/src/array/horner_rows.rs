@@ -11,24 +11,16 @@ use triton_vm::table::master_table::MasterMainTable;
 use crate::data_type::ArrayType;
 use crate::prelude::*;
 
-/// `_ *ws → _ [α³] [α²] [α]`
-fn push_powers() -> Vec<LabelledInstruction> {
-    triton_asm!(
-        dup 0 addi 8 read_mem 3 pop 1
-        dup 3 addi 5 read_mem 3 pop 1
-        pick 6 addi 2 read_mem 3 pop 1
-    )
-}
-
 /// `_ g g g [α³] [α²] [α] [acc] → _ [acc]`, removing the scratch slots `g`
 /// into which `x_horner3` writes its last three words.
 fn drop_powers() -> Vec<LabelledInstruction> {
     triton_asm!(place 14 place 14 place 14 pop 5 pop 5 pop 2)
 }
 
-/// `_ a b → _ g g g a b`: scratch slots below the two arguments.
-fn scratch_below_two() -> Vec<LabelledInstruction> {
-    triton_asm!(push 0 place 2 push 0 place 2 push 0 place 2)
+/// `_ *ws → _ g g g [α³] [α²] [α]`, reading slots 0 to 3 of `*ws` with three
+/// instructions. The scratch words `g` come from slot 3, whatever it holds.
+fn push_scratch_and_powers() -> Vec<LabelledInstruction> {
+    triton_asm!(addi 11 read_mem 5 read_mem 5 read_mem 2 pop 1)
 }
 
 /// `_ [α³] [α²] [α] *list → _ [α³] [α²] [α] [acc] p`: starts the Horner chain
@@ -178,11 +170,9 @@ impl BasicSnippet for HornerOfTwoRows {
             {self.entrypoint()}:
                 // _ *aux *main *ws
                 pick 1 place 2
-                {&scratch_below_two()}
-                // _ *main g g g *aux *ws
-                {&push_powers()}
-                // _ *main g g g *aux [α³] [α²] [α]
-                pick 9
+                {&push_scratch_and_powers()}
+                // _ *main *aux g g g [α³] [α²] [α]
+                pick 12
                 {&ext_head(NUM_AUX)}
                 // _ *main g g g [α³] [α²] [α] [acc] p
                 {&aux_steps}
@@ -235,11 +225,10 @@ impl BasicSnippet for HornerOfXfes {
         triton_asm!(
             {self.entrypoint()}:
                 // _ *ws *values
-                {&scratch_below_two()}
                 swap 1
-                {&push_powers()}
-                // _ g g g *values [α³] [α²] [α]
-                pick 9
+                {&push_scratch_and_powers()}
+                // _ *values g g g [α³] [α²] [α]
+                pick 12
                 {&ext_head(self.length)}
                 // _ [α³] [α²] [α] [acc] p
                 {&steps}
