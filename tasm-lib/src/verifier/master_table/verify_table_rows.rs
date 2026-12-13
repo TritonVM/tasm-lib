@@ -6,8 +6,8 @@ use triton_vm::table::master_table::MasterAuxTable;
 use triton_vm::table::master_table::MasterMainTable;
 use twenty_first::math::x_field_element::EXTENSION_DEGREE;
 
-use crate::hashing::absorb_multiple_static_size::AbsorbMultipleStaticSize;
 use crate::prelude::*;
+use twenty_first::tip5::RATE;
 
 #[derive(Debug, Copy, Clone, Display, EnumIter)]
 pub enum ColumnType {
@@ -30,12 +30,26 @@ impl VerifyTableRows {
 }
 
 impl VerifyTableRows {
-    pub fn row_size(&self) -> usize {
-        match self.column_type {
+    pub const fn row_size_of(column_type: ColumnType) -> usize {
+        match column_type {
             ColumnType::Main => MasterMainTable::NUM_COLUMNS,
             ColumnType::Aux => MasterAuxTable::NUM_COLUMNS * EXTENSION_DEGREE,
             ColumnType::Quotient => NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE,
         }
+    }
+
+    /// The size of a row followed by its hash padding, as
+    /// [`PaddedRows`](triton_vm::proof_item::PaddedRows) encodes it.
+    pub const fn padded_row_size_of(column_type: ColumnType) -> usize {
+        (Self::row_size_of(column_type) / RATE + 1) * RATE
+    }
+
+    pub fn row_size(&self) -> usize {
+        Self::row_size_of(self.column_type)
+    }
+
+    pub fn padded_row_size(&self) -> usize {
+        Self::padded_row_size_of(self.column_type)
     }
 }
 
@@ -72,11 +86,8 @@ impl BasicSnippet for VerifyTableRows {
 
     fn code(&self, _: &mut Library) -> Vec<LabelledInstruction> {
         let entrypoint = self.entrypoint();
-        let size = self.row_size();
-        let absorb = AbsorbMultipleStaticSize { size };
-        let absorb_all_non_padded = triton_asm![sponge_absorb_mem; absorb.num_absorbs_before_pad()];
-        let read_remainder_and_pad = absorb.read_remainder_and_pad();
-        let size_of_remainder = size % twenty_first::tip5::RATE;
+        let size = self.padded_row_size();
+        let absorb_padded_row = triton_asm![sponge_absorb_mem; size / RATE];
 
         // One row loop per tree height, with the authentication path unrolled.
         // The loop hashes the rows inline and ends by comparing the row pointer
@@ -93,25 +104,21 @@ impl BasicSnippet for VerifyTableRows {
                 push 0 push 0 push 0 push 0
                 pick 9
                 // _ num_leaves *mtr *fri *rows_end [mt_root] g g g g *row
-                {&absorb_all_non_padded}
-                {&read_remainder_and_pad}
-                sponge_absorb
-                addi {size_of_remainder}
+                {&absorb_padded_row}
                 // _ num_leaves *mtr *fri *rows_end [mt_root] g g g g *row_next
                 swap 4 pop 4
                 place 5
                 // _ num_leaves *mtr *fri *rows_end *row_next [mt_root]
 
-                push 1
-                dup 8
+                dup 7
                 read_mem 1
                 addi {EXTENSION_DEGREE + 2}
-                swap 10
+                swap 9
                 pop 1
-                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 fri_revealed_leaf_index
-                dup 11
+                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] fri_revealed_leaf_index
+                dup 10
                 add
-                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 node_index
+                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] node_index
 
                 sponge_squeeze
                 place 9 place 9 place 9 place 9 place 9
@@ -121,7 +128,7 @@ impl BasicSnippet for VerifyTableRows {
                 {&auth_path}
                 // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 1 [calculated_root]
 
-                pick 6 pick 6 pop 2
+                pick 5 pop 1
                 assert_vector error_id 40
                 // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root]
 
@@ -370,7 +377,7 @@ mod tests {
                 let row: Vec<_> = (0..self.row_size())
                     .map(|l| {
                         let word_pointer = table_rows_pointer
-                            + bfe!(l as u64 + 1 + (self.row_size() as u64) * i as u64);
+                            + bfe!(l as u64 + 1 + (self.padded_row_size() as u64) * i as u64);
                         memory
                             .get(&word_pointer)
                             .copied()
@@ -444,7 +451,9 @@ mod tests {
             memory.insert(row_pointer, bfe!(num_combination_codeword_checks as u64));
             let mut j: BFieldElement = bfe!(1);
             for row in rows {
-                for word in row {
+                let num_zeros = self.padded_row_size() - row.len() - 1;
+                let padding = [vec![bfe!(1)], vec![bfe!(0); num_zeros]].concat();
+                for word in [row, padding].concat() {
                     memory.insert(row_pointer + j, word);
                     j.increment();
                 }

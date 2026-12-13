@@ -1,10 +1,10 @@
 use triton_vm::low_degree_test::stir::StirResponse;
 use triton_vm::prelude::*;
+
+use crate::verifier::master_table::verify_table_rows::ColumnType;
+use crate::verifier::master_table::verify_table_rows::VerifyTableRows;
 use triton_vm::proof_item::AuthenticationStructure;
 use triton_vm::proof_item::ProofItemVariant;
-use triton_vm::table::AuxiliaryRow;
-use triton_vm::table::MainRow;
-use triton_vm::table::RandQuotientSegments;
 use twenty_first::math::x_field_element::EXTENSION_DEGREE;
 use twenty_first::prelude::Polynomial;
 
@@ -38,13 +38,14 @@ impl DequeueNextAs {
     fn proof_item_calculate_size(&self, library: &mut Library) -> Vec<LabelledInstruction> {
         match self.proof_item {
             ProofItemVariant::MasterMainTableRows => {
-                Vec::<MainRow<BFieldElement>>::compute_size_and_assert_valid_size_indicator(library)
+                // rows with their hash padding, see `PaddedRows`
+                Vec::<[BFieldElement; VerifyTableRows::padded_row_size_of(ColumnType::Main)]>::compute_size_and_assert_valid_size_indicator(library)
             }
             ProofItemVariant::MasterAuxTableRows => {
-                Vec::<AuxiliaryRow>::compute_size_and_assert_valid_size_indicator(library)
+                Vec::<[BFieldElement; VerifyTableRows::padded_row_size_of(ColumnType::Aux)]>::compute_size_and_assert_valid_size_indicator(library)
             }
             ProofItemVariant::QuotientSegmentsElements => {
-                Vec::<RandQuotientSegments>::compute_size_and_assert_valid_size_indicator(library)
+                Vec::<[BFieldElement; VerifyTableRows::padded_row_size_of(ColumnType::Quotient)]>::compute_size_and_assert_valid_size_indicator(library)
             }
             ProofItemVariant::StirOutOfDomainValues => {
                 Vec::<XFieldElement>::compute_size_and_assert_valid_size_indicator(library)
@@ -751,7 +752,9 @@ mod tests {
 
     fn initial_state_with_too_big_master_table_rows() -> ProcedureInitialState {
         let dummy_master_table_rows = vec![[bfe!(101); MasterMainTable::NUM_COLUMNS]; 15000];
-        let proof_item = ProofItem::MasterMainTableRows(dummy_master_table_rows);
+        let proof_item = ProofItem::MasterMainTableRows(triton_vm::proof_item::PaddedRows(
+            dummy_master_table_rows,
+        ));
         let mut proof_stream = ProofStream::new();
         proof_stream.enqueue(proof_item);
         let proof_ptr = BFieldElement::zero();
