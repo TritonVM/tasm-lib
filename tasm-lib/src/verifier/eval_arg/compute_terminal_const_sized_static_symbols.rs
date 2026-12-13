@@ -47,7 +47,10 @@ impl<const N: usize> BasicSnippet for ComputeTerminalConstSizedStaticSymbols<N> 
         format!("{IDENTIFIER}_{N}_{first_word}")
     }
 
-    fn code(&self, _library: &mut Library) -> Vec<LabelledInstruction> {
+    fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
+        if N >= 32 {
+            return self.code_with_horner_steps(library);
+        }
         fn one_iteration(symbol: BFieldElement, last_iteration: bool) -> Vec<LabelledInstruction> {
             let dup_challenge = if last_iteration {
                 triton_asm!()
@@ -89,6 +92,71 @@ impl<const N: usize> BasicSnippet for ComputeTerminalConstSizedStaticSymbols<N> 
                 {&iterations}
                 // _ [result]
 
+                return
+        )
+    }
+}
+
+impl<const N: usize> ComputeTerminalConstSizedStaticSymbols<N> {
+    /// Writes the symbols to static memory, then evaluates with `b_horner3`:
+    /// 2 op-stack rows per symbol for writing, none for evaluating, against 8
+    /// per symbol for pushing and multiplying.
+    fn code_with_horner_steps(&self, library: &mut Library) -> Vec<LabelledInstruction> {
+        // symbol i lives at `last - i`: `b_horner3` reads descending addresses,
+        // highest power first
+        let alloc = library.kmalloc(N.try_into().unwrap());
+        let first = alloc.write_address();
+        let last = first + bfe!((N - 1) as u64);
+        let by_address = self.symbols.iter().rev().copied().collect_vec();
+        let write_symbols = by_address
+            .chunks(5)
+            .flat_map(|chunk| {
+                let pushes = chunk
+                    .iter()
+                    .rev()
+                    .flat_map(|&w| triton_asm!(push { w }))
+                    .collect_vec();
+                let n = chunk.len();
+                triton_asm!({&pushes} pick {n} write_mem {n})
+            })
+            .collect_vec();
+        let num_steps = N / 3;
+        let steps = vec![triton_instr!(b_horner3); num_steps];
+        let leftover = self.symbols[3 * num_steps..]
+            .iter()
+            .flat_map(|&symbol| {
+                triton_asm!(
+                    // _ [X³] [X²] [X] [acc]
+                    dup 5 dup 5 dup 5 xx_mul
+                    push {symbol} add
+                )
+            })
+            .collect_vec();
+        let push_initial = Literal::Xfe(self.initial).push_to_stack_code();
+        triton_asm!(
+            {self.entrypoint()}:
+                // _ [X]
+                push {first}
+                {&write_symbols}
+                pop 1
+                dup 2 dup 2 dup 2 dup 2 dup 2 dup 2 xx_mul
+                // _ [X] [X²]
+                dup 2 dup 2 dup 2 dup 8 dup 8 dup 8 xx_mul
+                // _ [X] [X²] [X³]
+                pick 8 pick 8 pick 8
+                // _ [X²] [X³] [X]
+                pick 8 pick 8 pick 8
+                // _ [X³] [X] [X²]
+                pick 5 pick 5 pick 5
+                // _ [X³] [X²] [X]
+                {&push_initial}
+                push {last}
+                {&steps}
+                pop 1
+                {&leftover}
+                // _ [X³] [X²] [X] [terminal]
+                place 11 place 11 place 11
+                pop 5 pop 4
                 return
         )
     }
@@ -199,9 +267,27 @@ mod tests {
     fn eval_compute_terminal_test_256(
         #[strategy(arb())] symbols: [BFieldElement; 256],
         #[strategy(arb())] initial: XFieldElement,
+        #[strategy(arb())] challenge: XFieldElement,
     ) {
-        ShadowedClosure::new(ComputeTerminalConstSizedStaticSymbols::<256> { symbols, initial })
-            .test();
+        // Compares the stack only: from 32 symbols on, the snippet writes the
+        // symbols to static memory, which a closure's shadow does not model.
+        let snippet = ComputeTerminalConstSizedStaticSymbols::<256> { symbols, initial };
+        let mut stack = snippet.init_stack_for_isolated_run();
+        push_encodable(&mut stack, &challenge);
+        let state = tasm_final_state(
+            &ShadowedClosure::new(snippet),
+            &stack,
+            &[],
+            NonDeterminism::default(),
+            &None,
+        )
+        .unwrap();
+        let mut expected = snippet.init_stack_for_isolated_run();
+        push_encodable(
+            &mut expected,
+            &EvalArg::compute_terminal(&symbols, initial, challenge),
+        );
+        prop_assert_eq!(expected, state.op_stack.stack);
     }
 
     #[macro_rules_attr::apply(proptest(cases = 3))]

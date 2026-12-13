@@ -6,8 +6,9 @@ use triton_vm::table::master_table::MasterAuxTable;
 use triton_vm::table::master_table::MasterMainTable;
 use twenty_first::math::x_field_element::EXTENSION_DEGREE;
 
-use crate::hashing::absorb_multiple_static_size::AbsorbMultipleStaticSize;
 use crate::prelude::*;
+use itertools::Itertools;
+use twenty_first::tip5::RATE;
 
 #[derive(Debug, Copy, Clone, Display, EnumIter)]
 pub enum ColumnType {
@@ -70,13 +71,61 @@ impl BasicSnippet for VerifyTableRows {
         )
     }
 
-    fn code(&self, _: &mut Library) -> Vec<LabelledInstruction> {
+    fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
         let entrypoint = self.entrypoint();
         let size = self.row_size();
-        let absorb = AbsorbMultipleStaticSize { size };
-        let absorb_all_non_padded = triton_asm![sponge_absorb_mem; absorb.num_absorbs_before_pad()];
-        let read_remainder_and_pad = absorb.read_remainder_and_pad();
-        let size_of_remainder = size % twenty_first::tip5::RATE;
+        let absorb_full_chunks = triton_asm![sponge_absorb_mem; size / RATE];
+
+        // The last chunk of a row is its last `r` words followed by the padding
+        // of `hash_varlen`, a one and zeros. A static buffer holds that padding
+        // from word `r` on; per row, the last `r` words are copied into it and
+        // the buffer is absorbed from memory.
+        let r = size % RATE;
+        let buffer = library.kmalloc(RATE.try_into().unwrap()).write_address();
+        let padding = [vec![bfe!(1)], vec![bfe!(0); RATE - r - 1]].concat();
+        let write_padding = padding
+            .chunks(5)
+            .enumerate()
+            .flat_map(|(i, chunk)| {
+                let pushes = chunk
+                    .iter()
+                    .rev()
+                    .flat_map(|&w| triton_asm!(push { w }))
+                    .collect_vec();
+                let address = buffer + bfe!((r + 5 * i) as u64);
+                triton_asm!({&pushes} push {address} write_mem {chunk.len()} pop 1)
+            })
+            .collect_vec();
+        let read_r = (0..r)
+            .collect_vec()
+            .chunks(5)
+            .flat_map(|chunk| triton_asm!(read_mem {chunk.len()}))
+            .collect_vec();
+        let write_r = (0..r)
+            .collect_vec()
+            .chunks(5)
+            .flat_map(|chunk| triton_asm!(write_mem {chunk.len()}))
+            .collect_vec();
+        let copy_last_words = if r == 0 {
+            triton_asm!(push { buffer })
+        } else {
+            triton_asm!(
+                // _ g g g g p
+                dup 0 addi {r - 1} {&read_r} pop 1
+                push {buffer} {&write_r}
+                // _ g g g g p (buffer + r)
+                pick 1 addi {r} place 5
+                addi {-(r as i64)}
+            )
+        };
+        let absorb_last_chunk = triton_asm!(
+            // _ g g g g p, p the address of the last r words
+            {&copy_last_words}
+            // _ (p + r) g g g g buffer
+            sponge_absorb_mem
+            pop 5
+            // _ (p + r)
+        );
 
         // One row loop per tree height, with the authentication path unrolled.
         // The loop hashes the rows inline and ends by comparing the row pointer
@@ -93,25 +142,20 @@ impl BasicSnippet for VerifyTableRows {
                 push 0 push 0 push 0 push 0
                 pick 9
                 // _ num_leaves *mtr *fri *rows_end [mt_root] g g g g *row
-                {&absorb_all_non_padded}
-                {&read_remainder_and_pad}
-                sponge_absorb
-                addi {size_of_remainder}
-                // _ num_leaves *mtr *fri *rows_end [mt_root] g g g g *row_next
-                swap 4 pop 4
+                {&absorb_full_chunks}
+                {&absorb_last_chunk}
                 place 5
                 // _ num_leaves *mtr *fri *rows_end *row_next [mt_root]
 
-                push 1
-                dup 8
+                dup 7
                 read_mem 1
                 addi {EXTENSION_DEGREE + 2}
-                swap 10
+                swap 9
                 pop 1
-                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 fri_revealed_leaf_index
-                dup 11
+                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] fri_revealed_leaf_index
+                dup 10
                 add
-                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 node_index
+                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] node_index
 
                 sponge_squeeze
                 place 9 place 9 place 9 place 9 place 9
@@ -121,7 +165,7 @@ impl BasicSnippet for VerifyTableRows {
                 {&auth_path}
                 // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 1 [calculated_root]
 
-                pick 6 pick 6 pop 2
+                pick 5 pop 1
                 assert_vector error_id 40
                 // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root]
 
@@ -170,6 +214,7 @@ impl BasicSnippet for VerifyTableRows {
         triton_asm!(
             // _ num_combination_codeword_checks merkle_tree_height *merkle_tree_root *fri_revealed *table_rows
             {entrypoint}:
+                {&write_padding}
                 swap 1
                 addi {1 + EXTENSION_DEGREE}
                 swap 1
@@ -402,6 +447,24 @@ mod tests {
                 )?;
             }
             *sponge_arg = Some(sponge);
+
+            // The static buffer for the last chunk, the snippet's only static
+            // allocation (at -(RATE + 1) in an isolated run), ends up holding the
+            // last row's last words and the padding.
+            let buffer = -bfe!(RATE as u64 + 1);
+            let r = self.row_size() % RATE;
+            let row_end = table_rows_pointer
+                + bfe!(1 + (self.row_size() as u64) * u64::from(num_combination_codeword_checks));
+            for i in 0..RATE {
+                let word = if i < r {
+                    memory[&(row_end - bfe!((r - i) as u64))]
+                } else if i == r {
+                    bfe!(1)
+                } else {
+                    bfe!(0)
+                };
+                memory.insert(buffer + bfe!(i as u64), word);
+            }
 
             Ok(Vec::new())
         }

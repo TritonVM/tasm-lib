@@ -8,7 +8,7 @@ use triton_vm::table::RandQuotientSegments;
 use twenty_first::math::x_field_element::EXTENSION_DEGREE;
 use twenty_first::prelude::Polynomial;
 
-use crate::hashing::absorb_multiple::AbsorbMultiple;
+use crate::hashing::absorb_multiple_static_size::AbsorbMultipleStaticSize;
 use crate::hashing::sponge_hasher::pad_and_absorb_all::PadAndAbsorbAll;
 use crate::prelude::*;
 
@@ -182,15 +182,15 @@ impl DequeueNextAs {
         // so the encoding stays non-malleable.
         if let Some(static_length) = self.proof_item.payload_static_length() {
             let absorb_length = static_length + 1;
-            let absorb_multiple = library.import(Box::new(AbsorbMultiple));
+            let absorb_static = library.import(Box::new(AbsorbMultipleStaticSize {
+                size: absorb_length,
+            }));
             return triton_asm! {
                 // _ *proof_item_size
                 dup 0
                 addi 1              // _ *proof_item_size *discriminant
-                push {absorb_length}
-                                    // _ *proof_item_size *discriminant absorb_length
-                call {absorb_multiple}
-                                    // _ *proof_item_size
+                call {absorb_static}
+                pop 1               // _ *proof_item_size
             };
         }
 
