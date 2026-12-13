@@ -17,7 +17,7 @@ use super::master_table::air_constraint_evaluation::MemoryLayout;
 use crate::arithmetic::bfe::primitive_root_of_unity::PrimitiveRootOfUnity;
 use crate::array::horner_evaluation::HornerEvaluation;
 use crate::array::horner_rows::{
-    HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_negated_powers, write_powers,
+    HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_powers, write_powers_times_top,
 };
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
 use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
@@ -414,15 +414,33 @@ impl BasicSnippet for StarkVerify {
             num_elements: 3,
         }));
         const QUOT_SLOT: usize = MasterMainTable::NUM_COLUMNS + MasterAuxTable::NUM_COLUMNS;
+        const R_SLOT: usize =
+            QUOT_SLOT + NUM_RANDOMIZED_QUOTIENT_SEGMENTS + NUM_DEEP_CODEWORD_COMPONENTS;
         let beqd_powers = [
-            // negated, so that the inner products with the quotient
-            // segments come out negated, as the DEEP values need them
-            write_negated_powers(1, QUOT_SLOT, NUM_RANDOMIZED_QUOTIENT_SEGMENTS),
             write_powers(
                 2,
                 QUOT_SLOT + NUM_RANDOMIZED_QUOTIENT_SEGMENTS,
                 NUM_DEEP_CODEWORD_COMPONENTS,
             ),
+            // The quotient-segment weights with the DEEP weights folded in,
+            // negated, so that the inner products with the quotient segments
+            // come out as the DEEP values need them: −γ²·β^i for the point p
+            // and −γ³·β^(i+1) for the point r, for i < 4.
+            triton_asm!(
+                dup 0 addi {3 * 2 + 2} read_mem 3 pop 1
+                dup 2 dup 2 dup 2 xx_mul
+                push -1 xb_mul
+                // _ *ws [−γ²]
+            ),
+            write_powers_times_top(1, QUOT_SLOT, NUM_QUOTIENT_SEGMENTS),
+            triton_asm!(
+                dup 0 addi {3 * 2 + 2} read_mem 3 pop 1
+                dup 2 dup 2 dup 2 dup 2 dup 2 dup 2 xx_mul xx_mul
+                dup 3 addi {3 + 2} read_mem 3 pop 1 xx_mul
+                push -1 xb_mul
+                // _ *ws [−γ³·β]
+            ),
+            write_powers_times_top(1, R_SLOT, NUM_QUOTIENT_SEGMENTS),
             write_alpha_powers(),
         ]
         .concat();
@@ -450,6 +468,9 @@ impl BasicSnippet for StarkVerify {
             addi {(MasterMainTable::NUM_COLUMNS + MasterAuxTable::NUM_COLUMNS) * EXTENSION_DEGREE}
             // _ *quotient_segment_weights
         );
+        // from the quotient-segment weights for p to those for r
+        const R_WEIGHTS_OFFSET: usize =
+            (NUM_RANDOMIZED_QUOTIENT_SEGMENTS + NUM_DEEP_CODEWORD_COMPONENTS) * EXTENSION_DEGREE;
         let deep_codeword_weights_read_address = |n: usize| {
             assert!(n < NUM_DEEP_CODEWORD_COMPONENTS);
             triton_asm!(
@@ -623,12 +644,7 @@ impl BasicSnippet for StarkVerify {
             // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [quot_curr_row_deep_value_for_p]
 
 
-            /* Calculate $dv2 = quot_curr_row_deep_value_for_p * deep_codeword_weights[2]$ */
-            dup 8
-            {&deep_codeword_weights_read_address(2)}
-            read_mem {EXTENSION_DEGREE}
-            pop 1
-            xx_mul
+            // deep_codeword_weights[2] is folded into the quotient-segment weights
             // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [quot_curr_row_deep_value_for_p * deep_codeword_weights[2]]
             // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2]
 
@@ -645,7 +661,7 @@ impl BasicSnippet for StarkVerify {
 
             dup 11
             {&quotient_segment_codeword_weights_from_be_weights}
-            addi {EXTENSION_DEGREE}
+            addi {R_WEIGHTS_OFFSET}
             // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] *quot_ws[1]
 
             dup 14
@@ -672,12 +688,7 @@ impl BasicSnippet for StarkVerify {
             // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [quot_curr_row_deep_value_for_r]
 
 
-            /* Calculate $dv3 = quot_curr_row_deep_value_for_r * deep_codeword_weights[3]$ */
-            dup 11
-            {&deep_codeword_weights_read_address(3)}
-            read_mem {EXTENSION_DEGREE}
-            pop 1
-            xx_mul
+            // deep_codeword_weights[3] is folded into the quotient-segment weights
             // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [dv3]
 
             xx_add
@@ -1231,7 +1242,7 @@ impl BasicSnippet for StarkVerify {
                 // The "r" value weighs the r-row with quotient-segment weights 1..=4
                 dup 6
                 {&quotient_segment_codeword_weights_from_be_weights}
-                addi {EXTENSION_DEGREE}
+                addi {R_WEIGHTS_OFFSET}
                 // _ num_colli *beqd_ws *oodpnts *fri *btrows *fri_revealed *etrows *qseg_elems *quotient_segment_codeword_weights[1]
 
                 push {ood_curr_row_quot_segments_for_r_pointer_alloc.read_address()}
