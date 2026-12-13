@@ -16,7 +16,9 @@ use super::master_table::air_constraint_evaluation::AirConstraintEvaluation;
 use super::master_table::air_constraint_evaluation::MemoryLayout;
 use crate::arithmetic::bfe::primitive_root_of_unity::PrimitiveRootOfUnity;
 use crate::array::horner_evaluation::HornerEvaluation;
-use crate::array::horner_rows::{HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_powers};
+use crate::array::horner_rows::{
+    HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_negated_powers, write_powers,
+};
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
 use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
 use crate::hashing::algebraic_hasher::sample_scalars_static_length_dyn_malloc::SampleScalarsStaticLengthDynMalloc;
@@ -404,7 +406,9 @@ impl BasicSnippet for StarkVerify {
         }));
         const QUOT_SLOT: usize = MasterMainTable::NUM_COLUMNS + MasterAuxTable::NUM_COLUMNS;
         let beqd_powers = [
-            write_powers(1, QUOT_SLOT, NUM_RANDOMIZED_QUOTIENT_SEGMENTS),
+            // negated, so that the inner products with the quotient
+            // segments come out negated, as the DEEP values need them
+            write_negated_powers(1, QUOT_SLOT, NUM_RANDOMIZED_QUOTIENT_SEGMENTS),
             write_powers(
                 2,
                 QUOT_SLOT + NUM_RANDOMIZED_QUOTIENT_SEGMENTS,
@@ -544,21 +548,21 @@ impl BasicSnippet for StarkVerify {
         let main_loop_label = format!("{entrypoint}_main_loop");
         let main_loop_body = triton_asm!(
             //                                                        (u32, XFieldElement)
-            // _ remaining_rounds fri_gen fri_offset *etrow *btrow *qseg_elem *fri_revealed_idx *beqd_ws *oodpnts
+            // _ fri_gen fri_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_idx *beqd_ws *oodpnts
             // Calculate `current_fri_domain_value`
             pick 2
             read_mem 1
             place 3
-            // _ remaining_rounds fri_gen fri_offset *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts fri_idx
+            // _ fri_gen fri_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts fri_idx
 
-            dup 8
+            dup 9
             pow
-            dup 7
+            dup 8
             mul
             push -1
             mul
             hint neg_fri_domain_point = stack[0]
-            // _ remaining_rounds fri_gen fri_offset *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt)
+            // _ fri_gen fri_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt)
 
 
             dup 6
@@ -566,7 +570,7 @@ impl BasicSnippet for StarkVerify {
             dup 4
             call {inner_product_three_rows_with_weights_bfe_main} // expect arguments: *aux *main *ws
             hint main_and_aux_opened_row_element: Xfe = stack[0..3]
-            // _ remaining_rounds fri_gen fri_offset *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [be_opnd_elem]
+            // _ fri_gen fri_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [be_opnd_elem]
 
             // Update `*btrow` and `*etrow` pointer values to point to previous element
             pick 9
@@ -575,7 +579,7 @@ impl BasicSnippet for StarkVerify {
             pick 8
             addi {-bfe!(MasterMainTable::NUM_COLUMNS)}
             place 8
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [be_opnd_elem]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [be_opnd_elem]
 
             push -1
             xb_mul
@@ -584,35 +588,31 @@ impl BasicSnippet for StarkVerify {
             // Calculate `quotient_curr_row_deep_value` for the OOD point ood^k ("p")
             dup 4
             {&OutOfDomainPoints::read_ood_point(OodPoint::CurrentRowPowNumSegments)}
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [oodp_pow_nsegs]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [oodp_pow_nsegs]
 
             dup 6
             add
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [oodp_pow_nsegs - fdom_pnt]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [oodp_pow_nsegs - fdom_pnt]
 
             x_invert
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [1/(oodp_pow_nsegs - fdom_pnt)]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [1/(oodp_pow_nsegs - fdom_pnt)]
 
             dup 8
             {&quotient_segment_codeword_weights_from_be_weights}
             dup 11
             call {inner_product_4_xfes}
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [1/(oodp_pow_nsegs - fdom_pnt)] [inner_prod_p]
-
-            push -1
-            xb_mul
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [1/(oodp_pow_nsegs - fdom_pnt)] [-inner_prod_p]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [1/(oodp_pow_nsegs - fdom_pnt)] [-inner_prod_p]
 
             push {ood_curr_row_quotient_segment_value_for_p_pointer_alloc.read_address()}
             read_mem {EXTENSION_DEGREE}
             pop 1
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [1/(oodp_pow_nsegs - fdom_pnt)] [-inner_prod_p] [out_of_domain_curr_row_quotient_segment_value_for_p]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [1/(oodp_pow_nsegs - fdom_pnt)] [-inner_prod_p] [out_of_domain_curr_row_quotient_segment_value_for_p]
 
             xx_add
             xx_mul
             hint quot_curr_row_deep_value_for_p: XFieldElement = stack[0..3]
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [(out_of_domain_curr_row_quotient_segment_value_for_p - inner_prod_p) / (oodp_pow_nsegs - fdom_pnt)]
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [quot_curr_row_deep_value_for_p]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [(out_of_domain_curr_row_quotient_segment_value_for_p - inner_prod_p) / (oodp_pow_nsegs - fdom_pnt)]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [quot_curr_row_deep_value_for_p]
 
 
             /* Calculate $dv2 = quot_curr_row_deep_value_for_p * deep_codeword_weights[2]$ */
@@ -621,51 +621,47 @@ impl BasicSnippet for StarkVerify {
             read_mem {EXTENSION_DEGREE}
             pop 1
             xx_mul
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [quot_curr_row_deep_value_for_p * deep_codeword_weights[2]]
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [quot_curr_row_deep_value_for_p * deep_codeword_weights[2]]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2]
 
 
             // Calculate `quotient_curr_row_deep_value` for the OOD point (ood·ζ)^k ("r")
             dup 7
             {&OutOfDomainPoints::read_ood_point(OodPoint::CurrentRowTimesZetaPowNumSegments)}
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [oodp_tz_pow_nsegs]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [oodp_tz_pow_nsegs]
 
             dup 9
             add
             x_invert
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)]
 
             dup 11
             {&quotient_segment_codeword_weights_from_be_weights}
             addi {EXTENSION_DEGREE}
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] *quot_ws[1]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] *quot_ws[1]
 
             dup 14
             addi {EXTENSION_DEGREE}
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] *quot_ws[1] *qseg_elem[1]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] *quot_ws[1] *qseg_elem[1]
 
             // Update `*qseg_elem` pointer value to point to previous element
             pick 15
             addi {-bfe!(NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE)}
             place 15
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] *quot_ws[1] *qseg_elem[1]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] *quot_ws[1] *qseg_elem[1]
 
             call {inner_product_4_xfes}
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] [inner_prod_r]
-
-            push -1
-            xb_mul
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] [-inner_prod_r]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] [-inner_prod_r]
 
             push {ood_curr_row_quotient_segment_value_for_r_pointer_alloc.read_address()}
             read_mem {EXTENSION_DEGREE}
             pop 1
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] [-inner_prod_r] [out_of_domain_curr_row_quotient_segment_value_for_r]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] [-inner_prod_r] [out_of_domain_curr_row_quotient_segment_value_for_r]
 
             xx_add
             xx_mul
             hint quot_curr_row_deep_value_for_r: XFieldElement = stack[0..3]
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [quot_curr_row_deep_value_for_r]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [quot_curr_row_deep_value_for_r]
 
 
             /* Calculate $dv3 = quot_curr_row_deep_value_for_r * deep_codeword_weights[3]$ */
@@ -674,113 +670,99 @@ impl BasicSnippet for StarkVerify {
             read_mem {EXTENSION_DEGREE}
             pop 1
             xx_mul
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [dv3]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [dv3]
 
             xx_add
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3]
 
             dup 7
             {&OutOfDomainPoints::read_ood_point(OodPoint::CurrentRow)}
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [ood_point_curr_row]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [ood_point_curr_row]
 
             dup 9
             add
             x_invert
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [1/(ood_point_curr_row - fdom_pnt)]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [1/(ood_point_curr_row - fdom_pnt)]
 
             push {ood_curr_row_main_and_aux_value_pointer_alloc.read_address()}
             read_mem {EXTENSION_DEGREE}
             pop 1
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [1/(ood_point_curr_row - fdom_pnt)] [out_of_domain_curr_row_main_and_aux_value]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [1/(ood_point_curr_row - fdom_pnt)] [out_of_domain_curr_row_main_and_aux_value]
 
             dup 11
             dup 11
             dup 11
             xx_add
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [1/(ood_point_curr_row - fdom_pnt)] [out_of_domain_curr_row_main_and_aux_value - be_opnd_elem]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [1/(ood_point_curr_row - fdom_pnt)] [out_of_domain_curr_row_main_and_aux_value - be_opnd_elem]
 
             xx_mul
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [(out_of_domain_curr_row_main_and_aux_value - be_opnd_elem)/(ood_point_curr_row - fdom_pnt)]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [(out_of_domain_curr_row_main_and_aux_value - be_opnd_elem)/(ood_point_curr_row - fdom_pnt)]
 
-            dup 11
-            {&deep_codeword_weights_read_address(0)}
-            read_mem {EXTENSION_DEGREE}              // read deep_codeword_weights[0]
-            pop 1
-            xx_mul
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [deep_codeword_weights[0] * (out_of_domain_curr_row_main_and_aux_value - be_opnd_elem)/(ood_point_curr_row - fdom_pnt)]
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [dv0]
+            // deep_codeword_weights[0] is γ^0 = 1
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [deep_codeword_weights[0] * (out_of_domain_curr_row_main_and_aux_value - be_opnd_elem)/(ood_point_curr_row - fdom_pnt)]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3] [dv0]
 
             xx_add
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3 + dv0]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2 + dv3 + dv0]
             hint dv2_plus_dv3_plus_dv0: XFieldElement = stack[0..3]
 
             pick 5
             pick 5
             pick 5
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [-be_opnd_elem]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [-be_opnd_elem]
 
             push {ood_next_row_main_and_aux_value_pointer_alloc.read_address()}
             read_mem {EXTENSION_DEGREE}
             pop 1
             xx_add
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [ood_next_row_be_value - be_opnd_elem]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [ood_next_row_be_value - be_opnd_elem]
 
             dup 7
             {&OutOfDomainPoints::read_ood_point(OodPoint::NextRow)}
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [ood_next_row_be_value - be_opnd_elem] [out_of_domain_point_next_row]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [ood_next_row_be_value - be_opnd_elem] [out_of_domain_point_next_row]
 
             dup 9
             add
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [ood_next_row_be_value - be_opnd_elem] [out_of_domain_point_next_row - fdom_pnt]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [ood_next_row_be_value - be_opnd_elem] [out_of_domain_point_next_row - fdom_pnt]
 
             x_invert
             xx_mul
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [(ood_next_row_be_value - be_opnd_elem)/(out_of_domain_point_next_row - fdom_pnt)]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [(ood_next_row_be_value - be_opnd_elem)/(out_of_domain_point_next_row - fdom_pnt)]
 
             dup 8
             {&deep_codeword_weights_read_address(1)}
             read_mem {EXTENSION_DEGREE}              // read deep_codeword_weights[1]
             pop 1
             xx_mul
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [deep_codeword_weights[1] * (ood_next_row_be_value - be_opnd_elem)/(out_of_domain_point_next_row - fdom_pnt)]
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [dv1]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [deep_codeword_weights[1] * (ood_next_row_be_value - be_opnd_elem)/(out_of_domain_point_next_row - fdom_pnt)]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0] [dv1]
 
             xx_add
             hint deep_value: XFieldElement = stack[0..3]
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0 + dv1]
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [deep_value]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0 + dv1]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [deep_value]
 
             pick 3
             pop 1
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts [deep_value]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts [deep_value]
 
             pick 5
             read_mem {EXTENSION_DEGREE}
             place 8
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_idx_prev *beqd_ws *oodpnts [deep_value] [fri_revealed_value]
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_idx_prev *beqd_ws *oodpnts [deep_value] [fri_revealed_value]
 
             {&assert_top_two_xfes_eq}
 
-            // _ remaining_rounds fri_gen fri_offset *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_idx_prev *beqd_ws *oodpnts
+            // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_idx_prev *beqd_ws *oodpnts
         );
         let main_loop = triton_asm!(
             // The loop goes from last index to 1st index
             // Invariant: _ num_colli fri_gen fri_offset *etrow *btrow *qseg_elem *fri_revealed_elem *beqd_ws *oodpnts
+            // _ fri_gen fri_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed *beqd_ws *oodpnts
+            // Runs at least once; ends when `*etrow` reaches `*etrow_end`.
             {main_loop_label}:
-                // test end-condition
-                dup 8
-                push 0
-                eq
-                skiz
-                    return
-
                 {&main_loop_body}
-
-                // Update counter
-                pick 8
-                addi -1
-                place 8
-                recurse
+                recurse_or_return
         );
 
         triton_asm!(
@@ -1229,6 +1211,7 @@ impl BasicSnippet for StarkVerify {
                 // _ num_colli *beqd_ws *oodpnts *fri *btrows *fri_revealed *etrows *qseg_elems *quotient_segment_codeword_weights *ood_curr_row_quot_segments_p
 
                 call {inner_product_4_xfes}
+                push -1 xb_mul // the weights are negated
                 hint out_of_domain_curr_row_quotient_segment_value_for_p: XFieldElement = stack[0..3]
                 // _ num_colli *beqd_ws *oodpnts *fri *btrows *fri_revealed *etrows *qseg_elems [out_of_domain_curr_row_quotient_segment_value_for_p]
 
@@ -1249,6 +1232,7 @@ impl BasicSnippet for StarkVerify {
                 // _ num_colli *beqd_ws *oodpnts *fri *btrows *fri_revealed *etrows *qseg_elems *quotient_segment_codeword_weights[1] *ood_curr_row_quot_segments_r
 
                 call {inner_product_4_xfes}
+                push -1 xb_mul // the weights are negated
                 hint out_of_domain_curr_row_quotient_segment_value_for_r: XFieldElement = stack[0..3]
                 // _ num_colli *beqd_ws *oodpnts *fri *btrows *fri_revealed *etrows *qseg_elems [out_of_domain_curr_row_quotient_segment_value_for_r]
 
@@ -1329,8 +1313,16 @@ impl BasicSnippet for StarkVerify {
                 place 3
                 // _ num_colli fri_gen fri_offset *etrows_last_elem *btrows_last_elem *qseg_elems_last_elem *fri_revealed_last_elem *beqd_ws *oodpnts
 
+                pick 8
+                push {-bfe!(MasterAuxTable::NUM_COLUMNS * EXTENSION_DEGREE)}
+                mul
+                dup 6
+                add
+                place 6
+                // _ fri_gen fri_offset *etrow_end *etrows_last_elem *btrows_last_elem *qseg_elems_last_elem *fri_revealed_last_elem *beqd_ws *oodpnts
+
                 call {main_loop_label}
-                // _ 0 fri_gen fri_offset *etrow_elem *btrows_elem *qseg_elem *fri_revealed_elem *beqd_ws *oodpnts
+                // _ fri_gen fri_offset *etrow_end *etrow_end *btrows_elem *qseg_elem *fri_revealed_elem *beqd_ws *oodpnts
 
                 /* Cleanup stack */
                 pop 5 pop 4

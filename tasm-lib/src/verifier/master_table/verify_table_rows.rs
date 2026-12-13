@@ -40,7 +40,9 @@ impl VerifyTableRows {
 }
 
 /// The largest Merkle tree height that [`VerifyTableRows`] accepts.
-const MAX_HEIGHT: usize = 32;
+// ponytail: 31, not 32, so that `num_leaves` is a u32 for `lt`; 2^28 padded
+// height with expansion factor 4 needs height 31.
+const MAX_HEIGHT: usize = 31;
 
 impl BasicSnippet for VerifyTableRows {
     fn parameters(&self) -> Vec<(DataType, String)> {
@@ -129,12 +131,41 @@ impl BasicSnippet for VerifyTableRows {
         let loops = (0..=MAX_HEIGHT)
             .flat_map(loop_over_rows)
             .collect::<Vec<_>>();
-        let dispatch = (0..=MAX_HEIGHT)
-            .flat_map(|h| {
-                let l = loop_label(h);
-                triton_asm!(dup 9 push {1_u64 << h} eq skiz call {l})
-            })
-            .collect::<Vec<_>>();
+        // Binary search over the heights `lo..=hi`: calls the row loop of
+        // the height with `2^height = num_leaves`.
+        let node_label = |lo: usize, hi: usize| {
+            if lo == hi {
+                loop_label(lo)
+            } else {
+                format!("{entrypoint}_dispatch_{lo}_{hi}")
+            }
+        };
+        let mut nodes = vec![];
+        let mut pending = vec![(0, MAX_HEIGHT)];
+        while let Some((lo, hi)) = pending.pop() {
+            if lo == hi {
+                continue;
+            }
+            let mid = (lo + hi) / 2;
+            let (upper, lower) = (node_label(mid + 1, hi), node_label(lo, mid));
+            let then = format!("{}_then", node_label(lo, hi));
+            nodes.extend(triton_asm!(
+                {node_label(lo, hi)}:
+                    dup 9 push {1_u64 << mid} lt  // height > mid
+                    push 1 swap 1
+                    skiz call {then}
+                    skiz call {lower}
+                    return
+                {then}:
+                    pop 1
+                    call {upper}
+                    push 0
+                    return
+            ));
+            pending.extend([(lo, mid), (mid + 1, hi)]);
+        }
+        let root = node_label(0, MAX_HEIGHT);
+        let dispatch = triton_asm!(call { root });
 
         triton_asm!(
             // _ num_combination_codeword_checks merkle_tree_height *merkle_tree_root *fri_revealed *table_rows
@@ -188,6 +219,7 @@ impl BasicSnippet for VerifyTableRows {
 
                 return
 
+            {&nodes}
             {&loops}
         )
     }

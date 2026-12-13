@@ -258,6 +258,20 @@ pub fn write_alpha_powers() -> Vec<LabelledInstruction> {
 /// `_ *ws → _ *ws`: writes `x^0, …, x^(count-1)` to the slots starting at
 /// `dst`, where `x` is in slot `src`.
 pub fn write_powers(src: usize, dst: usize, count: usize) -> Vec<LabelledInstruction> {
+    write_scaled_powers(src, dst, count, 1)
+}
+
+/// Like [`write_powers`], but writes `-x^k`.
+pub fn write_negated_powers(src: usize, dst: usize, count: usize) -> Vec<LabelledInstruction> {
+    write_scaled_powers(src, dst, count, -1)
+}
+
+fn write_scaled_powers(
+    src: usize,
+    dst: usize,
+    count: usize,
+    first: i64,
+) -> Vec<LabelledInstruction> {
     let one_power = |k: usize| {
         triton_asm!(
             // _ *ws [x^k]
@@ -268,7 +282,7 @@ pub fn write_powers(src: usize, dst: usize, count: usize) -> Vec<LabelledInstruc
         )
     };
     let all = (0..count).flat_map(one_power).collect::<Vec<_>>();
-    triton_asm!(push 0 push 0 push 1 {&all} pop 3)
+    triton_asm!(push 0 push 0 push {first} {&all} pop 3)
 }
 
 #[cfg(test)]
