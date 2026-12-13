@@ -16,8 +16,7 @@ use super::master_table::air_constraint_evaluation::AirConstraintEvaluation;
 use super::master_table::air_constraint_evaluation::MemoryLayout;
 use crate::arithmetic::bfe::primitive_root_of_unity::PrimitiveRootOfUnity;
 use crate::array::horner_evaluation::HornerEvaluation;
-use crate::array::inner_product_of_three_rows_with_weights::InnerProductOfThreeRowsWithWeights;
-use crate::array::inner_product_of_three_rows_with_weights::MainElementType;
+use crate::array::horner_rows::{HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_powers};
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
 use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
 use crate::hashing::algebraic_hasher::sample_scalars_static_length_dyn_malloc::SampleScalarsStaticLengthDynMalloc;
@@ -129,8 +128,6 @@ impl StarkVerify {
         proof: &Proof,
         claim: &Claim,
     ) -> (Vec<Digest>, ProofHints, Tip5) {
-        const NUM_DEEP_CODEWORD_COMPONENTS: usize = 4;
-
         fn extract_paths<R: BFieldCodec>(
             indices: Vec<usize>,
             leaf_preimages: Vec<R>,
@@ -178,8 +175,8 @@ impl StarkVerify {
             .try_into_merkle_root()
             .unwrap();
 
-        // Quotient codeword weights
-        proof_stream.sample_scalars(MasterAuxTable::NUM_CONSTRAINTS);
+        // Quotient codeword weights: one indeterminate (univariate batching)
+        proof_stream.sample_scalars(1);
 
         // Quotient codeword Merkle root
         let _quotient_root = proof_stream
@@ -224,12 +221,7 @@ impl StarkVerify {
             .unwrap();
 
         // `beqd_weights`
-        proof_stream.sample_scalars(
-            MasterMainTable::NUM_COLUMNS
-                + MasterAuxTable::NUM_COLUMNS
-                + NUM_RANDOMIZED_QUOTIENT_SEGMENTS
-                + NUM_DEEP_CODEWORD_COMPONENTS,
-        );
+        proof_stream.sample_scalars(3);
 
         // STIR digests
         let stir = stir::stir_for(&self.stark, log2_padded_height);
@@ -394,13 +386,13 @@ impl BasicSnippet for StarkVerify {
         ));
         let sample_quotient_codeword_weights =
             library.import(Box::new(SampleScalarsStaticLengthDynMalloc {
-                num_elements: MasterAuxTable::NUM_CONSTRAINTS,
+                num_elements: 1,
             }));
         let domain_generator = library.import(Box::new(PrimitiveRootOfUnity));
         let sample_scalar_one = library.import(Box::new(SampleScalarOne));
         let calculate_out_of_domain_points = library.import(Box::new(OutOfDomainPoints));
         let divide_out_zerofiers = library.import(Box::new(DivideOutZerofiers));
-        let inner_product_quotient_summands = library.import(Box::new(InnerProductOfXfes {
+        let inner_product_quotient_summands = library.import(Box::new(HornerOfXfes {
             length: MasterAuxTable::NUM_CONSTRAINTS,
         }));
         let horner_evaluation_of_ood_curr_row_quot_segments =
@@ -408,11 +400,19 @@ impl BasicSnippet for StarkVerify {
                 num_coefficients: NUM_QUOTIENT_SEGMENTS,
             }));
         let sample_beqd_weights = library.import(Box::new(SampleScalarsStaticLengthDynMalloc {
-            num_elements: MasterMainTable::NUM_COLUMNS
-                + MasterAuxTable::NUM_COLUMNS
-                + NUM_RANDOMIZED_QUOTIENT_SEGMENTS
-                + NUM_DEEP_CODEWORD_COMPONENTS,
+            num_elements: 3,
         }));
+        const QUOT_SLOT: usize = MasterMainTable::NUM_COLUMNS + MasterAuxTable::NUM_COLUMNS;
+        let beqd_powers = [
+            write_powers(1, QUOT_SLOT, NUM_RANDOMIZED_QUOTIENT_SEGMENTS),
+            write_powers(
+                2,
+                QUOT_SLOT + NUM_RANDOMIZED_QUOTIENT_SEGMENTS,
+                NUM_DEEP_CODEWORD_COMPONENTS,
+            ),
+            write_alpha_powers(),
+        ]
+        .concat();
         let verify_main_table_rows = library.import(Box::new(VerifyTableRows {
             column_type: ColumnType::Main,
         }));
@@ -422,12 +422,14 @@ impl BasicSnippet for StarkVerify {
         let verify_quotient_segments = library.import(Box::new(VerifyTableRows {
             column_type: ColumnType::Quotient,
         }));
-        let inner_product_three_rows_with_weights_bfe_main = library.import(Box::new(
-            InnerProductOfThreeRowsWithWeights::triton_vm_parameters(MainElementType::Bfe),
-        ));
-        let inner_product_three_rows_with_weights_xfe_main = library.import(Box::new(
-            InnerProductOfThreeRowsWithWeights::triton_vm_parameters(MainElementType::Xfe),
-        ));
+        let inner_product_three_rows_with_weights_bfe_main =
+            library.import(Box::new(HornerOfTwoRows {
+                main_is_extension: false,
+            }));
+        let inner_product_three_rows_with_weights_xfe_main =
+            library.import(Box::new(HornerOfTwoRows {
+                main_is_extension: true,
+            }));
         let inner_product_4_xfes = library.import(Box::new(InnerProductOfXfes { length: 4 }));
         let quotient_segment_codeword_weights_from_be_weights = triton_asm!(
             // _ *beqd_ws
@@ -881,6 +883,7 @@ impl BasicSnippet for StarkVerify {
                 // _ *b_mr *p_iter trace_domain_len *fri *e_mr
 
                 call {sample_quotient_codeword_weights}
+                {&write_alpha_powers()}
                 // _ *b_mr *p_iter trace_domain_len *fri *e_mr *quot_cw_ws
                 hint quot_codeword_weights = stack[0]
 
@@ -998,6 +1001,7 @@ impl BasicSnippet for StarkVerify {
 
                 /* Fiat-shamir 2 */
                 call {sample_beqd_weights}
+                {&beqd_powers}
                 hint beqd_weights = stack[0]
                 // _ *b_mr *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *beqd_ws
 
