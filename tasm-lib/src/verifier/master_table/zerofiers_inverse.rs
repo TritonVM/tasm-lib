@@ -14,7 +14,7 @@ pub struct ZerofiersInverse {
 }
 
 impl ZerofiersInverse {
-    pub(crate) fn array_size() -> usize {
+    pub(super) fn array_size() -> usize {
         EXTENSION_DEGREE * ConstraintType::COUNT
     }
 

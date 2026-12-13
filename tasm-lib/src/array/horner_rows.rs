@@ -13,13 +13,13 @@ use crate::prelude::*;
 
 /// `_ g g g [α³] [α²] [α] [acc] → _ [acc]`, removing the scratch slots `g`
 /// into which `x_horner3` writes its last three words.
-pub(crate) fn drop_powers() -> Vec<LabelledInstruction> {
+fn drop_powers() -> Vec<LabelledInstruction> {
     triton_asm!(place 14 place 14 place 14 pop 5 pop 5 pop 2)
 }
 
 /// `_ *ws → _ g g g [α³] [α²] [α]`, reading slots 0 to 3 of `*ws` with three
 /// instructions. The scratch words `g` come from slot 3, whatever it holds.
-pub(crate) fn push_scratch_and_powers() -> Vec<LabelledInstruction> {
+fn push_scratch_and_powers() -> Vec<LabelledInstruction> {
     triton_asm!(addi 11 read_mem 5 read_mem 5 read_mem 2 pop 1)
 }
 
