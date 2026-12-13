@@ -16,7 +16,7 @@ use super::master_table::air_constraint_evaluation::AirConstraintEvaluation;
 use super::master_table::air_constraint_evaluation::MemoryLayout;
 use crate::arithmetic::bfe::primitive_root_of_unity::PrimitiveRootOfUnity;
 use crate::array::horner_evaluation::HornerEvaluation;
-use crate::array::horner_rows::{HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_powers};
+use crate::array::horner_rows::{HornerOfTwoRows, write_alpha_powers, write_powers};
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
 use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
 use crate::hashing::algebraic_hasher::sample_scalars_static_length_dyn_malloc::SampleScalarsStaticLengthDynMalloc;
@@ -24,9 +24,10 @@ use crate::prelude::*;
 use crate::verifier::challenges;
 use crate::verifier::claim::instantiate_fiat_shamir_with_claim::InstantiateFiatShamirWithClaim;
 use crate::verifier::claim::shared::claim_type;
-use crate::verifier::master_table::divide_out_zerofiers::DivideOutZerofiers;
+use crate::verifier::master_table::horner_of_quotient_summands::HornerOfQuotientSummands;
 use crate::verifier::master_table::verify_table_rows::ColumnType;
 use crate::verifier::master_table::verify_table_rows::VerifyTableRows;
+use crate::verifier::master_table::zerofiers_inverse::ZerofiersInverse;
 use crate::verifier::out_of_domain_points::OodPoint;
 use crate::verifier::out_of_domain_points::OutOfDomainPoints;
 use crate::verifier::stir;
@@ -391,9 +392,14 @@ impl BasicSnippet for StarkVerify {
         let domain_generator = library.import(Box::new(PrimitiveRootOfUnity));
         let sample_scalar_one = library.import(Box::new(SampleScalarOne));
         let calculate_out_of_domain_points = library.import(Box::new(OutOfDomainPoints));
-        let divide_out_zerofiers = library.import(Box::new(DivideOutZerofiers));
-        let inner_product_quotient_summands = library.import(Box::new(HornerOfXfes {
-            length: MasterAuxTable::NUM_CONSTRAINTS,
+        let zerofiers_inverse_snippet = ZerofiersInverse {
+            zerofiers_inverse_write_address: library
+                .kmalloc(ZerofiersInverse::array_size().try_into().unwrap())
+                .write_address(),
+        };
+        let zerofiers_inverse = library.import(Box::new(zerofiers_inverse_snippet));
+        let inner_product_quotient_summands = library.import(Box::new(HornerOfQuotientSummands {
+            zerofiers_inverse: zerofiers_inverse_snippet,
         }));
         let horner_evaluation_of_ood_curr_row_quot_segments =
             library.import(Box::new(HornerEvaluation {
@@ -932,7 +938,7 @@ impl BasicSnippet for StarkVerify {
                 swap 5
                 // _ *b_mr *p_iter *oodpnts *fri *e_mr *quot_cw_ws *quot_mr *air_evaluation_result [out_of_domain_curr_row] trace_domain_len dom_gen
 
-                call {divide_out_zerofiers}
+                call {zerofiers_inverse}
                 // _ *b_mr *p_iter *oodpnts *fri *e_mr *quot_cw_ws *quot_mr *quotient_summands
 
                 {&put_ood_row_pointers_back_on_stack}
