@@ -2,10 +2,10 @@
   {
     "name": "tasmlib_verifier_master_table_verify_Quotient_table_rows",
     "benchmark_result": {
-      "clock_cycle_count": 260,
-      "hash_table_height": 447,
+      "clock_cycle_count": 342,
+      "hash_table_height": 2379,
       "u32_table_height": 557,
-      "op_stack_table_height": 207,
+      "op_stack_table_height": 343,
       "ram_table_height": 54
     },
     "case": "CommonCase"
@@ -13,10 +13,10 @@
   {
     "name": "tasmlib_verifier_master_table_verify_Quotient_table_rows",
     "benchmark_result": {
-      "clock_cycle_count": 290,
-      "hash_table_height": 537,
+      "clock_cycle_count": 357,
+      "hash_table_height": 2469,
       "u32_table_height": 894,
-      "op_stack_table_height": 207,
+      "op_stack_table_height": 343,
       "ram_table_height": 54
     },
     "case": "WorstCase"

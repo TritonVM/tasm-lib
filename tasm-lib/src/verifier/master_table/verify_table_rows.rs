@@ -39,6 +39,9 @@ impl VerifyTableRows {
     }
 }
 
+/// The largest Merkle tree height that [`VerifyTableRows`] accepts.
+const MAX_HEIGHT: usize = 32;
+
 impl BasicSnippet for VerifyTableRows {
     fn parameters(&self) -> Vec<(DataType, String)> {
         vec![
@@ -73,18 +76,15 @@ impl BasicSnippet for VerifyTableRows {
         let read_remainder_and_pad = absorb.read_remainder_and_pad();
         let size_of_remainder = size % twenty_first::tip5::RATE;
 
-        let loop_over_auth_path_digests_label =
-            format!("{entrypoint}_loop_over_auth_path_elements");
-        let loop_over_auth_paths_code = triton_asm!(
-            {loop_over_auth_path_digests_label}:
-                merkle_step                 // move up one level in the Merkle tree
-                recurse_or_return           // break loop if node_index is 1
-        );
-
-        // Hashes the rows inline, and ends the loop by comparing the row pointer
+        // One row loop per tree height, with the authentication path unrolled.
+        // The loop hashes the rows inline and ends by comparing the row pointer
         // with the end of the rows, so that `recurse_or_return` controls it.
-        let loop_over_rows_label = format!("{entrypoint}_loop_over_rows");
-        let loop_over_rows_code = triton_asm!(
+        // ponytail: heights 0..=MAX_HEIGHT cover every domain of the field.
+        let loop_label = |h: usize| format!("{entrypoint}_loop_over_rows_height_{h}");
+        let loop_over_rows = |h: usize| {
+            let loop_over_rows_label = loop_label(h);
+            let auth_path = triton_asm![merkle_step; h];
+            triton_asm!(
             // Invariant: _ num_leaves *merkle_tree_root *fri_revealed_leaf_index *rows_end *row [mt_root]
             {loop_over_rows_label}:
                 sponge_init
@@ -116,7 +116,7 @@ impl BasicSnippet for VerifyTableRows {
                 pop 5
                 // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 node_index [row_digest]
 
-                call {loop_over_auth_path_digests_label}
+                {&auth_path}
                 // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 1 [calculated_root]
 
                 pick 6 pick 6 pop 2
@@ -124,9 +124,17 @@ impl BasicSnippet for VerifyTableRows {
                 // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root]
 
                 recurse_or_return
-
-                {&loop_over_auth_paths_code}
-        );
+            )
+        };
+        let loops = (0..=MAX_HEIGHT)
+            .flat_map(loop_over_rows)
+            .collect::<Vec<_>>();
+        let dispatch = (0..=MAX_HEIGHT)
+            .flat_map(|h| {
+                let l = loop_label(h);
+                triton_asm!(dup 9 push {1_u64 << h} eq skiz call {l})
+            })
+            .collect::<Vec<_>>();
 
         triton_asm!(
             // _ num_combination_codeword_checks merkle_tree_height *merkle_tree_root *fri_revealed *table_rows
@@ -169,7 +177,9 @@ impl BasicSnippet for VerifyTableRows {
                 pop 1
                 // _ num_leaves *merkle_tree_root (*fri_revealed_first_elem.0) *rows_end *table_rows[0] [mt_root]
 
-                call {loop_over_rows_label}
+                {&dispatch}
+                // all rows are verified, also when no height matched
+                dup 6 dup 6 eq assert error_id 42
                 // _ num_leaves *merkle_tree_root *fri_revealed_next *rows_end *rows_end [mt_root]
 
                 pop 5
@@ -178,7 +188,7 @@ impl BasicSnippet for VerifyTableRows {
 
                 return
 
-            {&loop_over_rows_code}
+            {&loops}
         )
     }
 }
