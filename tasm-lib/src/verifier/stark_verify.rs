@@ -1483,6 +1483,69 @@ pub mod tests {
 
     /// Run the verifier, and return the cycle count and inner padded
     /// height for crude benchmarking.
+    /// Verifies an honest proof with all memory the verifier allocates filled
+    /// with random values beforehand: static memory, the challenges, and the
+    /// first words of the first dynamically allocated pages. Memory is
+    /// nondeterministically initialized, so a word read before it is written
+    /// holds whatever the prover chose; with random values there, verification
+    /// fails. Words the test places itself (proof, claim, hints) stay as they
+    /// are, and so does the state of `dyn_malloc`, which is read before it is
+    /// written by design.
+    #[macro_rules_attr::apply(test)]
+    fn verify_with_poisoned_memory() {
+        let mut rng = StdRng::seed_from_u64(0x9015_0bed);
+        for layout in [
+            MemoryLayout::conventional_static(),
+            MemoryLayout::conventional_dynamic(),
+        ] {
+            let stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
+            let (mut non_determinism, claim, proof_hints_pointer) =
+                prove_and_get_non_determinism_and_claim(
+                    factorial_program_with_io(),
+                    &[3_u32.into()],
+                    NonDeterminism::default(),
+                    &stark,
+                );
+            let (claim_pointer, claim_size) =
+                insert_claim_into_static_memory(&mut non_determinism.ram, &claim);
+            let snippet = StarkVerify {
+                stark,
+                memory_layout: layout,
+            };
+
+            let mut library = Library::with_preallocated_memory(claim_size);
+            library.import(Box::new(snippet));
+            let static_words = (0..library.num_allocated_words())
+                .map(|i| crate::library::STATIC_MEMORY_FIRST_ADDRESS - bfe!(i));
+            let challenge_words =
+                (0..3 * Challenges::COUNT as u64).map(|i| layout.challenges_pointer() + bfe!(i));
+            let dynamic_words =
+                (1..=16_u64).flat_map(|page| (0..1 << 12).map(move |i| bfe!(page * (1 << 32) + i)));
+            for address in static_words.chain(challenge_words).chain(dynamic_words) {
+                non_determinism
+                    .ram
+                    .entry(address)
+                    .or_insert_with(|| rng.random());
+            }
+
+            let mut init_stack = [
+                snippet.init_stack_for_isolated_run(),
+                vec![claim_pointer, bfe!(0), proof_hints_pointer],
+            ]
+            .concat();
+            let code = snippet.link_for_isolated_run_populated_static_memory(claim_size);
+            execute_test(
+                &code,
+                &mut init_stack,
+                snippet.stack_diff(),
+                vec![],
+                non_determinism,
+                None,
+            )
+            .unwrap();
+        }
+    }
+
     fn test_verify_and_report_basic_features(
         inner_nondeterminism: NonDeterminism,
         inner_program: Program,
