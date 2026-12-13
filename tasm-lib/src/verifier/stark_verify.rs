@@ -559,8 +559,7 @@ impl BasicSnippet for StarkVerify {
             pow
             dup 8
             mul
-            push -1
-            mul
+            // fri_offset is stored negated
             hint neg_fri_domain_point = stack[0]
             // _ fri_gen fri_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt)
 
@@ -1312,6 +1311,12 @@ impl BasicSnippet for StarkVerify {
                 place 4
                 place 3
                 // _ num_colli fri_gen fri_offset *etrows_last_elem *btrows_last_elem *qseg_elems_last_elem *fri_revealed_last_elem *beqd_ws *oodpnts
+
+                pick 6
+                push -1
+                mul
+                place 6
+                // _ num_colli fri_gen (-fri_offset) *etrows_last_elem *btrows_last_elem *qseg_elems_last_elem *fri_revealed_last_elem *beqd_ws *oodpnts
 
                 pick 8
                 push {-bfe!(MasterAuxTable::NUM_COLUMNS * EXTENSION_DEGREE)}
