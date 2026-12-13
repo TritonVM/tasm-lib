@@ -47,12 +47,6 @@ pub(crate) const NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS: usize = 19;
 
 /// Verify a STARK proof.
 ///
-/// The distances in memory between consecutive revealed rows: a row with its
-/// hash padding, see [`PaddedRows`].
-const MAIN_STRIDE: usize = VerifyTableRows::padded_row_size_of(ColumnType::Main);
-const AUX_STRIDE: usize = VerifyTableRows::padded_row_size_of(ColumnType::Aux);
-const QUOT_STRIDE: usize = VerifyTableRows::padded_row_size_of(ColumnType::Quotient);
-
 /// Verify a STARK proof located in memory. Assumes the nondeterministic digests
 /// stream has been updated with the digests extracted from the proof using
 /// [`update_nondeterminism`](Self::update_nondeterminism), and that the
@@ -243,8 +237,7 @@ impl StarkVerify {
             .dequeue()
             .unwrap()
             .try_into_master_main_table_rows()
-            .unwrap()
-            .0;
+            .unwrap();
         let main_authentication_structure = proof_stream
             .dequeue()
             .unwrap()
@@ -262,8 +255,7 @@ impl StarkVerify {
             .dequeue()
             .unwrap()
             .try_into_master_aux_table_rows()
-            .unwrap()
-            .0;
+            .unwrap();
         let aux_authentication_structure = proof_stream
             .dequeue()
             .unwrap()
@@ -281,8 +273,7 @@ impl StarkVerify {
             .dequeue()
             .unwrap()
             .try_into_quot_segments_elements()
-            .unwrap()
-            .0;
+            .unwrap();
         let quot_authentication_structure = proof_stream
             .dequeue()
             .unwrap()
@@ -603,10 +594,10 @@ impl BasicSnippet for StarkVerify {
 
             // Update `*btrow` and `*etrow` pointer values to point to previous element
             pick 9
-            addi {-bfe!(AUX_STRIDE)}
+            addi {-bfe!(EXTENSION_DEGREE * MasterAuxTable::NUM_COLUMNS)}
             place 9
             pick 8
-            addi {-bfe!(MAIN_STRIDE)}
+            addi {-bfe!(MasterMainTable::NUM_COLUMNS)}
             place 8
             // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [be_opnd_elem]
 
@@ -670,7 +661,7 @@ impl BasicSnippet for StarkVerify {
 
             // Update `*qseg_elem` pointer value to point to previous element
             pick 15
-            addi {-bfe!(QUOT_STRIDE)}
+            addi {-bfe!(NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE)}
             place 15
             // _ fri_gen fri_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [-be_opnd_elem] [dv2] [1/(oodp_tz_pow_nsegs - fdom_pnt)] *quot_ws[1] *qseg_elem[1]
 
@@ -1293,7 +1284,7 @@ impl BasicSnippet for StarkVerify {
                 addi 1
                 dup 8
                 addi -1
-                push {MAIN_STRIDE} // size of element of main row list
+                push {MasterMainTable::NUM_COLUMNS} // size of element of main row list
                 mul
                 add
                 hint main_table_row = stack[0]
@@ -1304,7 +1295,7 @@ impl BasicSnippet for StarkVerify {
                 addi 1
                 dup 8
                 addi -1
-                push {AUX_STRIDE} // size of element of aux row list
+                push {MasterAuxTable::NUM_COLUMNS * EXTENSION_DEGREE} // size of element of aux row list
                 mul
                 add
                 hint aux_table_row = stack[0]
@@ -1315,7 +1306,7 @@ impl BasicSnippet for StarkVerify {
                 addi 1
                 dup 8
                 addi -1
-                push {QUOT_STRIDE} // size of element of quot row list
+                push {NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE} // size of element of quot row list
                 mul
                 add
                 hint quotient_segment_elem = stack[0]
@@ -1339,7 +1330,7 @@ impl BasicSnippet for StarkVerify {
                 // _ num_colli fri_gen (-fri_offset) *etrows_last_elem *btrows_last_elem *qseg_elems_last_elem *fri_revealed_last_elem *beqd_ws *oodpnts
 
                 pick 8
-                push {-bfe!(AUX_STRIDE)}
+                push {-bfe!(MasterAuxTable::NUM_COLUMNS * EXTENSION_DEGREE)}
                 mul
                 dup 6
                 add

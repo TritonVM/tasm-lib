@@ -1,8 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 70038be1a247f44ff727820065f9574662ada2e8eb4857db796c26120307d899 # shrinks to input = _DequeuingAsSuggestedElementIsEquivalentInRustAndTasmArgs { seed: [55, 239, 109, 12, 128, 31, 142, 186, 112, 196, 25, 1, 109, 47, 50, 190, 85, 39, 37, 134, 95, 140, 206, 138, 112, 119, 115, 176, 217, 204, 110, 153] }
-cc 124e92a220fd63a9f23e2396f4103277c51b27e1d30555d4506daccc157e92a6 # shrinks to input = _DequeueMultipleArgs { proof_items: [StirOutOfDomainValues([XFieldElement { coefficients: [BFieldElement(10059430448679282179), BFieldElement(6336943559403740845), BFieldElement(9389699734804043123)] }, XFieldElement { coefficients: [BFieldElement(95169481258536732), BFieldElement(4291596425758129771), BFieldElement(3976536953718603364)] }]), QuotientSegmentsElements(PaddedRows([]))], seed: [30, 10, 80, 14, 17, 45, 69, 0, 81, 4, 136, 14, 19, 173, 0, 7, 90, 61, 124, 48, 71, 204, 38, 67, 2, 55, 73, 27, 20, 45, 6, 62] }
