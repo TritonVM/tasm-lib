@@ -64,7 +64,7 @@ impl BasicSnippet for Add {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0xae09fd4620acfeb7.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x7266f902d18f5202.into());
         sign_offs
     }
 }

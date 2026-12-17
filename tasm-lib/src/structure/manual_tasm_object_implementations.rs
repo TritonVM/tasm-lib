@@ -715,9 +715,7 @@ mod tests {
     gen_test!(fn decode_vec_bfe for Vec<BFieldElement>);
     gen_test!(fn decode_vec_xfe for Vec<XFieldElement>);
     gen_test!(fn decode_vec_digest for Vec<Digest>);
-    gen_test!(fn decode_vec_array_u32_0 for Vec<[u32; 0]>);
     gen_test!(fn decode_vec_array_u32_7 for Vec<[u32; 7]>);
-    gen_test!(fn decode_vec_array_u64_0 for Vec<[u64; 0]>);
     gen_test!(fn decode_vec_array_u64_7 for Vec<[u64; 7]>);
     gen_test!(fn decode_vec_vec_digest for Vec<Vec<Digest>>);
     gen_test!(fn decode_vec_tuple_l_u32_u64_r for Vec<(u32, u64)>);

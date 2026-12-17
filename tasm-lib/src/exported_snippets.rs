@@ -1,7 +1,6 @@
 use const_format::formatcp;
 use triton_vm::air::challenge_id::ChallengeId;
 use triton_vm::challenges::Challenges;
-use triton_vm::prelude::Stark;
 use triton_vm::proof_item::ProofItemVariant;
 use triton_vm::table::NUM_QUOTIENT_SEGMENTS;
 use triton_vm::table::master_table::MasterAuxTable;
@@ -447,19 +446,19 @@ pub fn name_to_snippet(fn_name: &str) -> Option<Box<dyn BasicSnippet>> {
                 proof_item: ProofItemVariant::QuotientSegmentsElements,
             }))
         }
-        "tasmlib_verifier_vm_proof_iter_dequeue_next_as_fricodeword" => {
+        "tasmlib_verifier_vm_proof_iter_dequeue_next_as_polynomial" => {
             Some(Box::new(DequeueNextAs {
-                proof_item: ProofItemVariant::FriCodeword,
+                proof_item: ProofItemVariant::Polynomial,
             }))
         }
-        "tasmlib_verifier_vm_proof_iter_dequeue_next_as_fripolynomial" => {
+        "tasmlib_verifier_vm_proof_iter_dequeue_next_as_stiroutofdomainvalues" => {
             Some(Box::new(DequeueNextAs {
-                proof_item: ProofItemVariant::FriPolynomial,
+                proof_item: ProofItemVariant::StirOutOfDomainValues,
             }))
         }
-        "tasmlib_verifier_vm_proof_iter_dequeue_next_as_friresponse" => {
+        "tasmlib_verifier_vm_proof_iter_dequeue_next_as_stirresponse" => {
             Some(Box::new(DequeueNextAs {
-                proof_item: ProofItemVariant::FriResponse,
+                proof_item: ProofItemVariant::StirResponse,
             }))
         }
         "tasmlib_verifier_vm_proof_iter_drop" => {
@@ -487,15 +486,6 @@ pub fn name_to_snippet(fn_name: &str) -> Option<Box<dyn BasicSnippet>> {
 
         "tasmlib_verifier_fri_barycentric_evaluation" => {
             Some(Box::new(fri::barycentric_evaluation::BarycentricEvaluation))
-        }
-        "tasmlib_verifier_fri_derive_from_stark" => {
-            Some(Box::new(fri::derive_from_stark::DeriveFriFromStark{stark: Stark::default()}))
-        }
-        "tasmlib_verifier_fri_number_of_rounds" => {
-            Some(Box::new(fri::number_of_rounds::NumberOfRounds))
-        }
-        "tasmlib_verifier_fri_verify_fri_authentication_paths" => {
-            Some(Box::new(fri::verify_fri_authentication_paths::VerifyFriAuthenticationPaths))
         }
 
         "tasmlib_verifier_master_table_air_constraint_evaluation" => Some(Box::new(
@@ -554,11 +544,6 @@ pub fn name_to_snippet(fn_name: &str) -> Option<Box<dyn BasicSnippet>> {
         "tasmlib_memory_dyn_malloc" => Some(Box::new(DynMalloc)),
         "tasmlib_memory_memcpy" => Some(Box::new(MemCpy)),
 
-        // FRI
-        #[cfg(not(test))]
-        "tasmlib_verifier_fri_verify" => {
-            Some(Box::new(crate::verifier::fri::verify::FriSnippet {}))
-        }
 
         // structure
 

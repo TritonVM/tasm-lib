@@ -1,6 +1,6 @@
-use triton_vm::fri::AuthenticationStructure;
+use triton_vm::low_degree_test::stir::StirResponse;
 use triton_vm::prelude::*;
-use triton_vm::proof_item::FriResponse;
+use triton_vm::proof_item::AuthenticationStructure;
 use triton_vm::proof_item::ProofItemVariant;
 use triton_vm::table::AuxiliaryRow;
 use triton_vm::table::MainRow;
@@ -46,14 +46,14 @@ impl DequeueNextAs {
             ProofItemVariant::QuotientSegmentsElements => {
                 Vec::<RandQuotientSegments>::compute_size_and_assert_valid_size_indicator(library)
             }
-            ProofItemVariant::FriCodeword => {
+            ProofItemVariant::StirOutOfDomainValues => {
                 Vec::<XFieldElement>::compute_size_and_assert_valid_size_indicator(library)
             }
-            ProofItemVariant::FriPolynomial => {
+            ProofItemVariant::Polynomial => {
                 Polynomial::<XFieldElement>::compute_size_and_assert_valid_size_indicator(library)
             }
-            ProofItemVariant::FriResponse => {
-                FriResponse::compute_size_and_assert_valid_size_indicator(library)
+            ProofItemVariant::StirResponse => {
+                StirResponse::compute_size_and_assert_valid_size_indicator(library)
             }
             ProofItemVariant::AuthenticationStructure => {
                 // All authentication structures should be stripped from loaded proofs, but for
@@ -301,7 +301,7 @@ impl DequeueNextAs {
     /// ```
     fn verify_last_xfe_is_non_zero_if_payload_is_polynomial(&self) -> Vec<LabelledInstruction> {
         match self.proof_item {
-            ProofItemVariant::FriPolynomial => triton_asm!(
+            ProofItemVariant::Polynomial => triton_asm!(
                 // _ *fri_polynomial
 
                 dup 0
@@ -603,7 +603,7 @@ mod tests {
             let mut proof_stream = ProofStream::new();
             proof_stream.enqueue(Self::pseudorandom_proof_item(self.proof_item, rng.random()));
 
-            let other_item_type = ProofItemVariant::iter().choose(&mut rng).unwrap();
+            let other_item_type = supported_variants().choose(&mut rng).unwrap();
             proof_stream.enqueue(Self::pseudorandom_proof_item(other_item_type, rng.random()));
 
             self.initial_state_from_proof_and_address(proof_stream.into(), rng.random())
@@ -632,9 +632,8 @@ mod tests {
         }
 
         fn pseudorandom_new(seed: [u8; 32]) -> Self {
-            let mut unstructured = Unstructured::new(&seed);
-            let proof_item: ProofItem = Arbitrary::arbitrary(&mut unstructured).unwrap();
-            let proof_item = proof_item.into();
+            let mut rng = StdRng::from_seed(seed);
+            let proof_item = supported_variants().choose(&mut rng).unwrap();
             Self { proof_item }
         }
 
@@ -663,6 +662,7 @@ mod tests {
 
             use ProofItemVariant::*;
             match proof_item_variant {
+                FriCodeword | FriResponse => unreachable!("the tasm verifier supports STIR only"),
                 MerkleRoot => {
                     ProofItem::MerkleRoot(Arbitrary::arbitrary(&mut unstructured).unwrap())
                 }
@@ -690,19 +690,19 @@ mod tests {
                 QuotientSegmentsElements => ProofItem::QuotientSegmentsElements(
                     Arbitrary::arbitrary(&mut unstructured).unwrap(),
                 ),
-                FriCodeword => {
-                    ProofItem::FriCodeword(Arbitrary::arbitrary(&mut unstructured).unwrap())
+                StirOutOfDomainValues => ProofItem::StirOutOfDomainValues(
+                    Arbitrary::arbitrary(&mut unstructured).unwrap(),
+                ),
+                Polynomial => {
+                    ProofItem::Polynomial(Arbitrary::arbitrary(&mut unstructured).unwrap())
                 }
-                FriPolynomial => {
-                    ProofItem::FriPolynomial(Arbitrary::arbitrary(&mut unstructured).unwrap())
-                }
-                FriResponse => {
+                StirResponse => {
                     // This code requires the authentication paths field to be empty
-                    let fri_response = triton_vm::proof_item::FriResponse {
+                    let stir_response = triton_vm::low_degree_test::stir::StirResponse {
+                        queried_leafs: Arbitrary::arbitrary(&mut unstructured).unwrap(),
                         auth_structure: vec![],
-                        revealed_leaves: Arbitrary::arbitrary(&mut unstructured).unwrap(),
                     };
-                    ProofItem::FriResponse(fri_response)
+                    ProofItem::StirResponse(stir_response)
                 }
             }
         }
@@ -761,7 +761,7 @@ mod tests {
 
     #[macro_rules_attr::apply(test)]
     fn disallow_trailing_zeros_in_xfe_poly_encoding() {
-        let dequeue_next_as = DequeueNextAs::new(ProofItemVariant::FriPolynomial);
+        let dequeue_next_as = DequeueNextAs::new(ProofItemVariant::Polynomial);
         let initial_state = initial_state_with_trailing_zeros_in_xfe_poly_encoding();
         let code = dequeue_next_as.link_for_isolated_run();
         let tvm_result = execute_with_terminal_state(
@@ -792,7 +792,7 @@ mod tests {
 
     fn initial_state_with_trailing_zeros_in_xfe_poly_encoding() -> ProcedureInitialState {
         let mut encoded_fri_poly_proof_item =
-            ProofItem::FriPolynomial(Polynomial::new(vec![xfe!(1), xfe!(2), xfe!(3), xfe!(100)]))
+            ProofItem::Polynomial(Polynomial::new(vec![xfe!(1), xfe!(2), xfe!(3), xfe!(100)]))
                 .encode();
 
         // Manually set the leading coefficient to zero
@@ -837,6 +837,16 @@ mod tests {
         }
     }
 
+    /// The proof items of STARK proofs whose low-degree test is STIR.
+    fn supported_variants() -> impl Iterator<Item = ProofItemVariant> {
+        ProofItemVariant::iter().filter(|v| {
+            !matches!(
+                v,
+                ProofItemVariant::FriCodeword | ProofItemVariant::FriResponse
+            )
+        })
+    }
+
     fn dequeueing_is_equivalent_in_rust_and_tasm_prop(proof_item_variant: ProofItemVariant) {
         let mut proof_stream = ProofStream::new();
         let proof_item = DequeueNextAs::pseudorandom_proof_item(proof_item_variant, rand::random());
@@ -851,7 +861,7 @@ mod tests {
 
     #[macro_rules_attr::apply(test)]
     fn dequeueing_all_proof_items_individually_is_equivalent_in_rust_and_tasm() {
-        for variant in ProofItemVariant::iter() {
+        for variant in supported_variants() {
             dequeueing_is_equivalent_in_rust_and_tasm_prop(variant);
         }
     }
@@ -1032,7 +1042,11 @@ mod tests {
 
     #[macro_rules_attr::apply(proptest)]
     fn dequeue_multiple(#[strategy(arb())] proof_items: Vec<ProofItem>, seed: [u8; 32]) {
-        let proof_items = proof_items.into_iter().map(|i| i.into()).collect_vec();
+        let proof_items = proof_items
+            .into_iter()
+            .map(|i| i.into())
+            .filter(|v| supported_variants().contains(v))
+            .collect_vec();
         let dequeue_multiple = TestHelperDequeueMultipleAs { proof_items };
         let initial_state = dequeue_multiple.pseudorandom_initial_state(seed, None);
         dequeue_multiple.test_rust_equivalence(initial_state);

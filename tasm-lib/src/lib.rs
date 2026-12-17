@@ -288,11 +288,11 @@ pub fn prove_and_verify(
     let measured_time = tick.elapsed().expect("Don't mess with time");
 
     let padded_height = proof.padded_height().unwrap();
-    let fri = stark.fri(padded_height).unwrap();
+    let ldt_domain_len = stark.ldt(padded_height).unwrap().initial_domain().len();
     let report = profile
         .with_cycle_count(aet.processor_trace.nrows())
         .with_padded_height(padded_height)
-        .with_fri_domain_len(fri.domain.len());
+        .with_ldt_domain_len(ldt_domain_len);
     println!("{report}");
 
     println!("Done proving. Elapsed time: {measured_time:?}");

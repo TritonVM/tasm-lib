@@ -262,7 +262,7 @@ impl Iterator for MemoryIter<'_> {
 mod tests {
     use arbitrary::Arbitrary;
     use arbitrary::Unstructured;
-    use triton_vm::proof_item::FriResponse;
+    use triton_vm::low_degree_test::stir::StirResponse;
 
     use super::*;
     use crate::empty_stack;
@@ -827,7 +827,7 @@ mod tests {
         }
 
         #[macro_rules_attr::apply(test)]
-        fn test_fri_response() {
+        fn test_stir_response() {
             let mut rng = rand::rng();
             let num_digests = 50;
             let num_leafs = 20;
@@ -836,36 +836,36 @@ mod tests {
             let authentication_structure = (0..num_digests)
                 .map(|_| rng.random::<Digest>())
                 .collect_vec();
-            let revealed_leafs = (0..num_leafs)
-                .map(|_| rng.random::<XFieldElement>())
+            let queried_leafs = (0..num_leafs)
+                .map(|_| (0..4).map(|_| rng.random::<XFieldElement>()).collect_vec())
                 .collect_vec();
-            let fri_response = FriResponse {
+            let stir_response = StirResponse {
+                queried_leafs,
                 auth_structure: authentication_structure,
-                revealed_leaves: revealed_leafs,
             };
 
             // code snippet to access object's fields
             let mut library = Library::new();
-            let get_authentication_structure = field!(FriResponse::auth_structure);
+            let get_authentication_structure = field!(StirResponse::auth_structure);
             let list_length = library.import(Box::new(Length));
-            let get_revealed_leafs = field!(FriResponse::revealed_leaves);
+            let get_queried_leafs = field!(StirResponse::queried_leafs);
             let code = triton_asm! {
-                // _ *fri_response
-                dup 0 // _ *fri_response *fri_response
+                // _ *stir_response
+                dup 0 // _ *stir_response *stir_response
 
-                {&get_authentication_structure} // _ *fri_response *authentication_structure
-                swap 1                          // _ *authentication_structure *fri_response
-                {&get_revealed_leafs}           // _ *authentication_structure *revealed_leafs
+                {&get_authentication_structure} // _ *stir_response *authentication_structure
+                swap 1                          // _ *authentication_structure *stir_response
+                {&get_queried_leafs}            // _ *authentication_structure *queried_leafs
 
-                swap 1                          // _ *revealed_leafs *authentication_structure
-                call {list_length}              // _ *revealed_leafs num_digests
-                swap 1                          // _ num_digests *revealed_leafs
+                swap 1                          // _ *queried_leafs *authentication_structure
+                call {list_length}              // _ *queried_leafs num_digests
+                swap 1                          // _ num_digests *queried_leafs
                 call {list_length}              // _ num_digests num_leafs
 
             };
 
             // extract list lengths
-            let mut stack = get_final_stack(&fri_response, library, code);
+            let mut stack = get_final_stack(&stir_response, library, code);
             let extracted_xfes_length = stack.pop().unwrap().value() as usize;
             let extracted_digests_length = stack.pop().unwrap().value() as usize;
 

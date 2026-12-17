@@ -22,3 +22,8 @@ version = "9.1.1"
 path = "tasm-object-derive"
 
 [workspace.lints.rust]
+
+# Temporary: build against the branch `autoresearch-stir` of triton-vm.
+# Replace with a released version before merging.
+[patch.crates-io]
+triton-vm = { git = "https://github.com/TritonVM/triton-vm", branch = "autoresearch-stir" }

@@ -1,8 +1,10 @@
-use itertools::Itertools;
 use triton_vm::challenges::Challenges;
+use triton_vm::low_degree_test::LowDegreeTest;
 use triton_vm::prelude::*;
 use triton_vm::proof_item::ProofItemVariant;
 use triton_vm::proof_stream::ProofStream;
+#[cfg(test)]
+use triton_vm::stark::LdtChoice;
 use triton_vm::table::NUM_QUOTIENT_SEGMENTS;
 use triton_vm::table::NUM_RANDOMIZED_QUOTIENT_SEGMENTS;
 use triton_vm::table::master_table::MasterAuxTable;
@@ -17,37 +19,41 @@ use crate::array::horner_evaluation::HornerEvaluation;
 use crate::array::inner_product_of_three_rows_with_weights::InnerProductOfThreeRowsWithWeights;
 use crate::array::inner_product_of_three_rows_with_weights::MainElementType;
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
-use crate::field;
 use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
 use crate::hashing::algebraic_hasher::sample_scalars_static_length_dyn_malloc::SampleScalarsStaticLengthDynMalloc;
 use crate::prelude::*;
 use crate::verifier::challenges;
 use crate::verifier::claim::instantiate_fiat_shamir_with_claim::InstantiateFiatShamirWithClaim;
 use crate::verifier::claim::shared::claim_type;
-use crate::verifier::fri;
-use crate::verifier::fri::verify::FriSnippet;
-use crate::verifier::fri::verify::FriVerify;
 use crate::verifier::master_table::divide_out_zerofiers::DivideOutZerofiers;
 use crate::verifier::master_table::verify_table_rows::ColumnType;
 use crate::verifier::master_table::verify_table_rows::VerifyTableRows;
 use crate::verifier::out_of_domain_points::OodPoint;
 use crate::verifier::out_of_domain_points::OutOfDomainPoints;
+use crate::verifier::stir;
+use crate::verifier::stir::DeriveStirFromStark;
+use crate::verifier::stir::ProofHints;
 use crate::verifier::vm_proof_iter::dequeue_next_as::DequeueNextAs;
 use crate::verifier::vm_proof_iter::drop::Drop;
 use crate::verifier::vm_proof_iter::new::New;
 
-pub(crate) const NUM_PROOF_ITEMS_PER_FRI_ROUND: usize = 2;
-pub(crate) const NUM_PROOF_ITEMS_EXCLUDING_FRI: usize = 16;
+/// The number of proof items in each full round of STIR.
+pub(crate) const NUM_PROOF_ITEMS_PER_LDT_ROUND: usize = 3;
+
+/// The number of proof items outside the full rounds of STIR: 16 outside STIR,
+/// plus STIR's initial Merkle root, final polynomial, and final response.
+pub(crate) const NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS: usize = 19;
 
 /// Verify a STARK proof.
 ///
 /// Verify a STARK proof located in memory. Assumes the nondeterministic digests
 /// stream has been updated with the digests extracted from the proof using
-/// [`update_nondeterminism`](Self::update_nondeterminism). Crashes the VM if the
-/// proof is invalid.
+/// [`update_nondeterminism`](Self::update_nondeterminism), and that the
+/// [proof hints](Self::proof_hints) lie in memory at `*proof_hints`, in page 0.
+/// Crashes the VM if the proof is invalid.
 ///
 /// Stack signature:
-///  - BEFORE: _ *claim *proof
+///  - BEFORE: _ *claim *proof *proof_hints
 ///  - AFTER:  _
 #[derive(Debug, Copy, Clone)]
 pub struct StarkVerify {
@@ -72,55 +78,57 @@ impl StarkVerify {
             memory_layout: MemoryLayout::conventional_dynamic(),
         }
     }
-
-    /// The number of nondeterministic digests that will be
-    /// consumed when this snippet verifies the given proof.
-    pub fn number_of_nondeterministic_digests_consumed(&self, proof: &Proof) -> usize {
-        const NUM_FULL_DOMAIN_AUTH_PATHS: usize = 4;
-
-        let padded_height = proof.padded_height().unwrap();
-        let fri_params = self.stark.fri(padded_height).unwrap();
-        let num_fri_rounds = fri_params.num_rounds();
-
-        let mut j = 0;
-        let mut tree_height: usize = fri_params.domain.len().ilog2().try_into().unwrap();
-
-        let mut acc = NUM_FULL_DOMAIN_AUTH_PATHS * tree_height * fri_params.num_collinearity_checks;
-        while j < num_fri_rounds {
-            acc += fri_params.num_collinearity_checks * tree_height;
-            j += 1;
-            tree_height -= 1;
-        }
-
-        acc
+    /// The words of memory that this snippet reads at `*proof_hints` when it
+    /// verifies the given (claim, proof) pair. The caller writes them to memory
+    /// with [`ProofHints::write_to_memory`], anywhere in page 0, and passes
+    /// their address.
+    pub fn proof_hints(&self, proof: &Proof, claim: &Claim) -> ProofHints {
+        self.replay_rust_verifier_transcript(proof, claim).1
     }
 
-    /// The number of nondeterministic individual tokens that will be consumed when
-    /// this snippet verifies the given (claim, proof) pair.
-    // Right now this number is zero, but that might change in the future.
-    pub fn number_of_nondeterministic_tokens_consumed(
+    /// The number of nondeterministic digests that will be
+    /// consumed when this snippet verifies the given (claim, proof) pair.
+    ///
+    /// The number depends on the claim, because the low-degree test reads one
+    /// authentication path per distinct folded index, and the indices are
+    /// sampled from a transcript that starts with the claim.
+    pub fn number_of_nondeterministic_digests_consumed(
         &self,
-        _proof: &Proof,
-        _claim: &Claim,
+        proof: &Proof,
+        claim: &Claim,
     ) -> usize {
-        0
+        self.extract_nondeterministic_digests(proof, claim).len()
     }
 
     /// Prepares the non-determinism for verifying a STARK proof. Specifically,
     /// extracts the digests for traversing authentication paths and appends them
-    /// to nondeterministic digests. Leaves memory and individual tokens intact.
+    /// to nondeterministic digests. Leaves memory intact: the
+    /// [proof hints](Self::proof_hints) are the caller's to place.
     pub fn update_nondeterminism(
         &self,
         nondeterminism: &mut NonDeterminism,
         proof: &Proof,
         claim: &Claim,
     ) {
-        nondeterminism
-            .digests
-            .append(&mut self.extract_nondeterministic_digests(proof, claim));
+        let (mut digests, _, _) = self.replay_rust_verifier_transcript(proof, claim);
+        nondeterminism.digests.append(&mut digests);
     }
 
     fn extract_nondeterministic_digests(&self, proof: &Proof, claim: &Claim) -> Vec<Digest> {
+        self.replay_rust_verifier_transcript(proof, claim).0
+    }
+
+    /// Replay the proof-stream operations of the Rust verifier, `Verifier::verify`,
+    /// in the same order. Returns the digests that the tasm verifier reads from
+    /// `NonDeterminism`, the proof hints, and the sponge
+    /// state at the end
+    /// of the transcript, which is the sponge state in which the Rust verifier ends
+    /// on an accepted proof.
+    fn replay_rust_verifier_transcript(
+        &self,
+        proof: &Proof,
+        claim: &Claim,
+    ) -> (Vec<Digest>, ProofHints, Tip5) {
         const NUM_DEEP_CODEWORD_COMPONENTS: usize = 4;
 
         fn extract_paths<R: BFieldCodec>(
@@ -223,15 +231,12 @@ impl StarkVerify {
                 + NUM_DEEP_CODEWORD_COMPONENTS,
         );
 
-        // FRI digests
-        let padded_height = 1 << log2_padded_height;
-        let fri = self.stark.fri(padded_height).unwrap();
-        let fri_proof_stream = proof_stream.clone();
-        let fri_verify_result = fri.verify(&mut proof_stream).unwrap();
-        let indices = fri_verify_result.iter().map(|(i, _)| *i).collect_vec();
-        let tree_height = fri.domain.len().ilog2();
-        let fri_digests =
-            FriVerify::from(fri).extract_digests_required_for_proving(&fri_proof_stream);
+        // STIR digests
+        let stir = stir::stir_for(&self.stark, log2_padded_height);
+        let (stir_digests, stir_hints, postscript) =
+            stir::extract_nondeterminism(&stir, &mut proof_stream);
+        let indices = postscript.first_round_indices().to_vec();
+        let tree_height = stir.initial_domain().len().ilog2();
 
         // main
         let main_table_rows = proof_stream
@@ -295,7 +300,11 @@ impl StarkVerify {
         .concat()
         .concat();
 
-        [fri_digests, stark_digests].concat()
+        (
+            [stir_digests, stark_digests].concat(),
+            stir_hints,
+            proof_stream.sponge,
+        )
     }
 }
 
@@ -305,6 +314,7 @@ impl BasicSnippet for StarkVerify {
         vec![
             (claim_type, "claim".to_string()),
             (DataType::VoidPointer, "*proof".to_string()),
+            (DataType::VoidPointer, "*proof_hints".to_string()),
         ]
     }
 
@@ -320,13 +330,6 @@ impl BasicSnippet for StarkVerify {
     fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
         const NUM_DEEP_CODEWORD_COMPONENTS: usize = 4;
         const NUM_OOD_ROWS_WO_QUOTIENT: u32 = 4;
-
-        fn fri_snippet() -> FriSnippet {
-            FriSnippet {
-                #[cfg(test)]
-                test_instance: FriVerify::dummy(),
-            }
-        }
 
         let entrypoint = self.entrypoint();
 
@@ -374,16 +377,15 @@ impl BasicSnippet for StarkVerify {
         let next_as_quotient_segment_elements = library.import(Box::new(DequeueNextAs {
             proof_item: ProofItemVariant::QuotientSegmentsElements,
         }));
-        let derive_fri_parameters =
-            library.import(Box::new(fri::derive_from_stark::DeriveFriFromStark {
-                stark: self.stark,
-            }));
-        let num_collinearity_checks_field = field!(FriVerify::num_collinearity_checks);
-        let domain_length_field = field!(FriVerify::domain_length);
-        let domain_offset_field = field!(FriVerify::domain_offset);
-        let domain_generator_field = field!(FriVerify::domain_generator);
+        let derive_stir_parameters =
+            library.import(Box::new(DeriveStirFromStark { stark: self.stark }));
+        let stir_parameter = |offset: usize| triton_asm!(addi { offset });
+        let num_collinearity_checks_field = stir_parameter(stir::param::NUM_FIRST_ROUND_QUERIES);
+        let domain_length_field = stir_parameter(stir::param::DOMAIN_LENGTH);
+        let domain_offset_field = stir_parameter(stir::param::DOMAIN_OFFSET);
+        let domain_generator_field = stir_parameter(stir::param::DOMAIN_GENERATOR);
 
-        let fri_verify = library.import(Box::new(fri_snippet()));
+        let fri_verify = library.import(stir::stir_verify_for(&self.stark));
 
         let get_challenges = library.import(Box::new(
             challenges::new_generic_dyn_claim::NewGenericDynClaim::tvm_challenges(
@@ -468,6 +470,7 @@ impl BasicSnippet for StarkVerify {
         // AFTER:
         // _ *p_iter - - - *quot_cw_ws - dom_gen [out_of_domain_curr_row] trace_domain_len *air_evaluation_result
         let ood_pointers_alloc = library.kmalloc(NUM_OOD_ROWS_WO_QUOTIENT);
+        let proof_hints_alloc = library.kmalloc(1);
         let evaluate_air_and_store_ood_pointers = match self.memory_layout {
             MemoryLayout::Static(static_layout) => {
                 let static_eval =
@@ -781,6 +784,9 @@ impl BasicSnippet for StarkVerify {
         triton_asm!(
             {entrypoint}:
                 sponge_init
+                // _ *claim *proof *proof_hints
+
+                push {proof_hints_alloc.write_address()} write_mem 1 pop 1
                 // _ *claim *proof
 
                 call {proof_to_vm_proof_iter}
@@ -804,34 +810,28 @@ impl BasicSnippet for StarkVerify {
                 pop 1
                 // _ *clm *p_iter log_2_padded_height
 
-                /* Verify log_2_padded_height <= 31 && log_2_padded_height >= 8 */
-                push 32
+                /* Verify log_2_padded_height <= MAX && log_2_padded_height >= MIN */
+                push {stir::MAX_LOG2_PADDED_HEIGHT + 1}
                 dup 1
                 lt
-                // _ *clm *p_iter log_2_padded_height (32 > log_2_padded_height)
+                // _ *clm *p_iter log_2_padded_height (MAX + 1 > log_2_padded_height)
 
                 assert error_id {Self::LOG2_PADDED_HEIGHT_TOO_LARGE}
                 // _ *clm *p_iter log_2_padded_height
 
-                push 8
+                push {stir::MIN_LOG2_PADDED_HEIGHT}
                 dup 1
                 lt
                 push 0
                 eq
-                // _ *clm *p_iter log_2_padded_height (8 <= log_2_padded_height)
+                // _ *clm *p_iter log_2_padded_height (MIN <= log_2_padded_height)
 
                 assert error_id {Self::LOG2_PADDED_HEIGHT_TOO_SMALL}
 
-
-                push 2
-                pow
-                hint padded_height = stack[0]
-                // _ *clm *p_iter padded_height
-
                 dup 0
-                call {derive_fri_parameters}
+                call {derive_stir_parameters}
                 hint fri = stack[0]
-                // _ *clm *p_iter padded_height *fri
+                // _ *clm *p_iter log_2_padded_height *fri
 
                 /* Replace `padded_height` with the trace domain length, which
                    all later consumers of that stack slot (trace domain
@@ -845,12 +845,12 @@ impl BasicSnippet for StarkVerify {
                 {&domain_length_field}
                 read_mem 1
                 pop 1
-                // _ *clm *p_iter padded_height *fri fri_domain_length
+                // _ *clm *p_iter log_2_padded_height *fri fri_domain_length
 
-                push {(bfe!(2) * bfe!(self.stark.fri_expansion_factor as u64)).inverse()}
+                push {(bfe!(2) * bfe!(1_u64 << self.stark.log2_ldt_expansion_factor)).inverse()}
                 mul
                 hint trace_domain_len = stack[0]
-                // _ *clm *p_iter padded_height *fri trace_domain_len
+                // _ *clm *p_iter log_2_padded_height *fri trace_domain_len
 
                 place 2
                 pick 1
@@ -1009,6 +1009,7 @@ impl BasicSnippet for StarkVerify {
                 // We need the `fri` data structure for field values later, so we preserve its pointer on the stack
                 dup 9
                 dup 8
+                push {proof_hints_alloc.read_address()} read_mem 1 pop 1
                 call {fri_verify}
                 hint fri_revealed = stack[0]
                 // _ *beqd_ws *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *b_mr *fri_revealed
@@ -1342,7 +1343,6 @@ pub mod tests {
     use std::collections::HashMap;
 
     use num_traits::ConstZero;
-    use tasm_object_derive::TasmObject;
     use triton_vm::proof_item::ProofItem;
 
     use super::*;
@@ -1350,6 +1350,7 @@ pub mod tests {
     use crate::maybe_write_debuggable_vm_state_to_disk;
     use crate::memory::FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS;
     use crate::test_helpers::maybe_write_tvm_output_to_disk;
+    use crate::test_helpers::verify_sponge_equivalence;
     use crate::test_prelude::*;
     use crate::verifier::claim::shared::insert_claim_into_static_memory;
     use crate::verifier::master_table::air_constraint_evaluation::an_integral_but_profane_dynamic_memory_layout;
@@ -1371,6 +1372,8 @@ pub mod tests {
         };
         let mut nondeterminism = NonDeterminism::new(vec![]);
         snippet.update_nondeterminism(&mut nondeterminism, &proof, &claim_for_proof);
+        let proof_hints_pointer =
+            write_proof_and_hints(&snippet, &mut nondeterminism.ram, &proof, &claim_for_proof);
 
         let (claim_pointer, claim_size) =
             insert_claim_into_static_memory(&mut nondeterminism.ram, &claim_for_proof);
@@ -1379,7 +1382,7 @@ pub mod tests {
 
         let mut init_stack = [
             snippet.init_stack_for_isolated_run(),
-            vec![claim_pointer, default_proof_pointer],
+            vec![claim_pointer, default_proof_pointer, proof_hints_pointer],
         ]
         .concat();
         let code = snippet.link_for_isolated_run_populated_static_memory(claim_size);
@@ -1399,7 +1402,7 @@ pub mod tests {
         let proof: Proof = proof_stream.into();
 
         let mut nondeterminism = NonDeterminism::new(vec![]);
-        encode_to_memory(
+        let proof_hints_pointer = encode_to_memory(
             &mut nondeterminism.ram,
             FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
             &proof,
@@ -1410,7 +1413,7 @@ pub mod tests {
         );
 
         let snippet = StarkVerify {
-            stark: Stark::default(),
+            stark: Stark::default().with_ldt_choice(LdtChoice::Stir),
             memory_layout: MemoryLayout::conventional_static(),
         };
         let init_stack = [
@@ -1418,6 +1421,7 @@ pub mod tests {
             vec![
                 claim_pointer,
                 FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
+                proof_hints_pointer,
             ],
         ]
         .concat();
@@ -1474,12 +1478,13 @@ pub mod tests {
         stark: Stark,
         layout: MemoryLayout,
     ) -> (usize, usize) {
-        let (mut non_determinism, claim_for_proof) = prove_and_get_non_determinism_and_claim(
-            inner_program.clone(),
-            inner_public_input,
-            inner_nondeterminism.clone(),
-            &stark,
-        );
+        let (mut non_determinism, claim_for_proof, proof_hints_pointer) =
+            prove_and_get_non_determinism_and_claim(
+                inner_program.clone(),
+                inner_public_input,
+                inner_nondeterminism.clone(),
+                &stark,
+            );
 
         let (claim_pointer, claim_size) =
             insert_claim_into_static_memory(&mut non_determinism.ram, &claim_for_proof);
@@ -1492,7 +1497,7 @@ pub mod tests {
         };
         let mut init_stack = [
             snippet.init_stack_for_isolated_run(),
-            vec![claim_pointer, default_proof_pointer],
+            vec![claim_pointer, default_proof_pointer, proof_hints_pointer],
         ]
         .concat();
         let code = snippet.link_for_isolated_run_populated_static_memory(claim_size);
@@ -1507,10 +1512,23 @@ pub mod tests {
             &mut init_stack,
             snippet.stack_diff(),
             vec![],
-            non_determinism,
+            non_determinism.clone(),
             None,
         )
         .unwrap();
+
+        // The two verifiers absorb the same values in the same order and
+        // squeeze the same challenges, so their transcripts end in the same
+        // sponge state. The tasm verifier's transcript ends where the STIR
+        // verifier absorbs its proof hints.
+        let proof = *Proof::decode_from_memory(
+            &non_determinism.ram,
+            FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
+        )
+        .unwrap();
+        let (_, _, rust_sponge) = snippet.replay_rust_verifier_transcript(&proof, &claim_for_proof);
+        let tasm_sponge = sponge_at_end_of_transcript(vm_state, &snippet.stark);
+        verify_sponge_equivalence(&Some(rust_sponge), &Some(tasm_sponge));
 
         let (aet, _public_output) = VM::trace_execution(
             inner_program,
@@ -1523,6 +1541,21 @@ pub mod tests {
         (final_tasm_state.cycle_count as usize, inner_padded_height)
     }
 
+    /// Run the VM up to the point where the STIR verifier starts absorbing its
+    /// proof hints, after the last challenge, and return the sponge state
+    /// there.
+    fn sponge_at_end_of_transcript(mut vm_state: VMState, stark: &Stark) -> Tip5 {
+        let label = format!("{}_finish", stir::stir_verify_for(stark).entrypoint());
+        while vm_state
+            .program
+            .label_for_address(vm_state.instruction_pointer as u64)
+            != label
+        {
+            vm_state.step().unwrap();
+        }
+        vm_state.sponge.unwrap()
+    }
+
     #[macro_rules_attr::apply(test)]
     fn different_fri_expansion_factors() {
         const FACTORIAL_ARGUMENT: u32 = 3;
@@ -1530,7 +1563,8 @@ pub mod tests {
         for log2_of_fri_expansion_factor in 2..=5 {
             println!("log2_of_fri_expansion_factor: {log2_of_fri_expansion_factor}");
             let factorial_program = factorial_program_with_io();
-            let stark = Stark::new(160, log2_of_fri_expansion_factor);
+            let stark =
+                Stark::new(160, log2_of_fri_expansion_factor).with_ldt_choice(LdtChoice::Stir);
             let (cycle_count, inner_padded_height) = test_verify_and_report_basic_features(
                 NonDeterminism::default(),
                 factorial_program,
@@ -1552,7 +1586,7 @@ pub mod tests {
 
     #[macro_rules_attr::apply(test)]
     fn verify_shortest_possible_execution() {
-        let stark = Stark::default();
+        let stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
 
         for memory_layout in [
             MemoryLayout::conventional_static(),
@@ -1577,7 +1611,7 @@ pub mod tests {
         const FACTORIAL_ARGUMENT: u32 = 3;
 
         let factorial_program = factorial_program_with_io();
-        let stark = Stark::default();
+        let stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
         let (cycle_count, inner_padded_height) = test_verify_and_report_basic_features(
             NonDeterminism::default(),
             factorial_program,
@@ -1648,7 +1682,7 @@ pub mod tests {
         inner_public_input: &[BFieldElement],
         inner_nondeterminism: NonDeterminism,
         stark: &Stark,
-    ) -> (NonDeterminism, Claim) {
+    ) -> (NonDeterminism, Claim, BFieldElement) {
         println!("Generating proof for non-determinism");
 
         let inner_input = inner_public_input.to_vec();
@@ -1669,7 +1703,7 @@ pub mod tests {
         let report = profile
             .with_cycle_count(aet.processor_trace.nrows())
             .with_padded_height(padded_height)
-            .with_fri_domain_len(stark.fri(padded_height).unwrap().domain.len());
+            .with_ldt_domain_len(stark.ldt(padded_height).unwrap().initial_domain().len());
         println!("Done generating proof for non-determinism");
         println!("{report}");
 
@@ -1691,69 +1725,47 @@ pub mod tests {
             .extract_nondeterministic_digests(&proof, &claim)
             .len();
         let expected_num_extracted_digests =
-            stark_verify.number_of_nondeterministic_digests_consumed(&proof);
+            stark_verify.number_of_nondeterministic_digests_consumed(&proof, &claim);
         assert_eq!(
             actual_num_extracted_digests, expected_num_extracted_digests,
             "Number of extracted digests must match expected value"
         );
 
         stark_verify.update_nondeterminism(&mut nondeterminism, &proof, &claim);
-        encode_to_memory(
-            &mut nondeterminism.ram,
-            FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
-            &proof,
-        );
+        let proof_hints_pointer =
+            write_proof_and_hints(&stark_verify, &mut nondeterminism.ram, &proof, &claim);
 
-        (nondeterminism, claim)
+        (nondeterminism, claim, proof_hints_pointer)
+    }
+
+    /// Write the proof to memory at address 0, and its proof hints right after
+    /// it. Returns the address of the proof hints.
+    pub fn write_proof_and_hints(
+        snippet: &StarkVerify,
+        memory: &mut HashMap<BFieldElement, BFieldElement>,
+        proof: &Proof,
+        claim: &Claim,
+    ) -> BFieldElement {
+        let proof_hints_pointer = encode_to_memory(
+            memory,
+            FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
+            proof,
+        );
+        snippet
+            .proof_hints(proof, claim)
+            .write_to_memory(memory, proof_hints_pointer);
+        proof_hints_pointer
     }
 
     #[macro_rules_attr::apply(test)]
     fn verify_two_proofs() {
-        #[derive(Debug, Clone, BFieldCodec, TasmObject)]
-        struct TwoProofs {
-            proof1: Proof,
-            claim1: Claim,
-            proof2: Proof,
-            claim2: Claim,
-        }
-
-        let stark = Stark::default();
+        // One linked verifier, called twice, each time with its own proof
+        // hints.
+        let stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
         let stark_snippet = StarkVerify::new_with_dynamic_layout(stark);
 
         let mut library = Library::new();
         let stark_verify = library.import(Box::new(stark_snippet));
-        let proof1 = field!(TwoProofs::proof1);
-        let proof2 = field!(TwoProofs::proof2);
-        let claim1 = field!(TwoProofs::claim1);
-        let claim2 = field!(TwoProofs::claim2);
-        let verify_two_proofs_program = triton_asm! {
-
-
-            push {FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS}
-            // *two_proofs
-
-            dup 0
-            {&claim1}
-
-            dup 1
-            {&proof1}
-            // *two_proofs *claim1 *proof1
-
-            call {stark_verify}
-
-            dup 0
-            {&claim2}
-
-            dup 1
-            {&proof2}
-            // *two_proofs *claim2 *proof2
-
-            call {stark_verify}
-
-            halt
-
-            {&library.all_imports()}
-        };
 
         let inner_input_1 = bfe_vec![3];
         let factorial_program = factorial_program_with_io();
@@ -1784,35 +1796,44 @@ pub mod tests {
         let padded_height_2 = proof_2.padded_height().unwrap();
         println!("padded_height_2: {padded_height_2}");
 
-        let two_proofs = TwoProofs {
-            proof1: proof_1.clone(),
-            claim1: claim_1.clone(),
-            proof2: proof_2.clone(),
-            claim2: claim_2.clone(),
-        };
-
         let mut memory = HashMap::<BFieldElement, BFieldElement>::new();
         let outer_input = vec![];
-        encode_to_memory(
-            &mut memory,
-            FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
-            &two_proofs,
-        );
+        let proof_1_pointer = FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS;
+        let claim_1_pointer = encode_to_memory(&mut memory, proof_1_pointer, &proof_1);
+        let proof_2_pointer = encode_to_memory(&mut memory, claim_1_pointer, &claim_1);
+        let claim_2_pointer = encode_to_memory(&mut memory, proof_2_pointer, &proof_2);
+        let hints_1_pointer = encode_to_memory(&mut memory, claim_2_pointer, &claim_2);
+        let hints_2_pointer = stark_snippet
+            .proof_hints(&proof_1, &claim_1)
+            .write_to_memory(&mut memory, hints_1_pointer);
+        stark_snippet
+            .proof_hints(&proof_2, &claim_2)
+            .write_to_memory(&mut memory, hints_2_pointer);
 
         let mut outer_nondeterminism = NonDeterminism::new(vec![]).with_ram(memory);
-
         let num_nd_digests_before = outer_nondeterminism.digests.len();
-
         stark_snippet.update_nondeterminism(&mut outer_nondeterminism, &proof_1, &claim_1);
         stark_snippet.update_nondeterminism(&mut outer_nondeterminism, &proof_2, &claim_2);
-
         let num_nd_digests_after = outer_nondeterminism.digests.len();
 
         assert_eq!(
             num_nd_digests_after - num_nd_digests_before,
-            stark_snippet.number_of_nondeterministic_digests_consumed(&proof_1)
-                + stark_snippet.number_of_nondeterministic_digests_consumed(&proof_2)
+            stark_snippet.number_of_nondeterministic_digests_consumed(&proof_1, &claim_1)
+                + stark_snippet.number_of_nondeterministic_digests_consumed(&proof_2, &claim_2)
         );
+
+        let verify_two_proofs_program = triton_asm! {
+            push {claim_1_pointer}
+            push {proof_1_pointer}
+            push {hints_1_pointer}
+            call {stark_verify}
+            push {claim_2_pointer}
+            push {proof_2_pointer}
+            push {hints_2_pointer}
+            call {stark_verify}
+            halt
+            {&library.all_imports()}
+        };
 
         let program = Program::new(&verify_two_proofs_program);
         let vm_state = VMState::new(
@@ -1840,6 +1861,7 @@ pub mod tests {
 mod benches {
     use benches::tests::factorial_program_with_io;
     use benches::tests::prove_and_get_non_determinism_and_claim;
+    use benches::tests::write_proof_and_hints;
     use num_traits::ConstZero;
 
     use super::*;
@@ -1868,6 +1890,8 @@ mod benches {
         };
         let mut nondeterminism = NonDeterminism::new(vec![]);
         snippet.update_nondeterminism(&mut nondeterminism, &proof, &claim_for_proof);
+        let proof_hints_pointer =
+            write_proof_and_hints(&snippet, &mut nondeterminism.ram, &proof, &claim_for_proof);
 
         let (claim_pointer, claim_size) =
             insert_claim_into_static_memory(&mut nondeterminism.ram, &claim_for_proof);
@@ -1876,7 +1900,7 @@ mod benches {
 
         let init_stack = [
             snippet.init_stack_for_isolated_run(),
-            vec![claim_pointer, default_proof_pointer],
+            vec![claim_pointer, default_proof_pointer, proof_hints_pointer],
         ]
         .concat();
         let code = snippet.link_for_isolated_run_populated_static_memory(claim_size);
@@ -1892,18 +1916,88 @@ mod benches {
         println!("{profile}");
     }
 
+    #[ignore = "prints a profile; for performance work"]
+    #[macro_rules_attr::apply(test)]
+    fn profile_small_default_stark() {
+        let mut stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
+        if std::env::var("PROVEN").is_ok() {
+            stark = stark.with_soundness(triton_vm::low_degree_test::ProximityRegime::Proven);
+        }
+        let factorial_argument = std::env::var("FACT").map_or(3, |v| v.parse().unwrap());
+        let (mut non_determinism, claim_for_proof, proof_hints_pointer) =
+            prove_and_get_non_determinism_and_claim(
+                factorial_program_with_io(),
+                &[bfe!(factorial_argument)],
+                NonDeterminism::default(),
+                &stark,
+            );
+        let claim_pointer = BFieldElement::new(1 << 30);
+        encode_to_memory(&mut non_determinism.ram, claim_pointer, &claim_for_proof);
+        let snippet = StarkVerify {
+            stark,
+            memory_layout: MemoryLayout::conventional_static(),
+        };
+        let init_stack = [
+            snippet.init_stack_for_isolated_run(),
+            vec![claim_pointer, BFieldElement::ZERO, proof_hints_pointer],
+        ]
+        .concat();
+        let program = prepend_program_with_stack_setup(
+            &init_stack,
+            &Program::new(&snippet.link_for_isolated_run()),
+        );
+        // cycle count at every entry of a round of the low-degree test
+        let needles = [
+            "_fri_verify_query_phase_main_loop",
+            "_fri_verify",
+            "_stir_verify_round_loop",
+            "_stir_verify_final_round",
+            "_stir_verify",
+        ];
+        let mut vm_state = triton_vm::vm::VMState::new(
+            program.clone(),
+            PublicInput::new(claim_for_proof.input.clone()),
+            non_determinism.clone(),
+        );
+        let mut depth_of_ldt = None;
+        while !vm_state.halting {
+            let label = program.label_for_address(vm_state.instruction_pointer as u64);
+            if needles.iter().any(|n| label.ends_with(n)) {
+                println!("ROUND-MARK {:>8} {label}", vm_state.cycle_count);
+                if depth_of_ldt.is_none()
+                    && (label.ends_with("_fri_verify") || label.ends_with("_stir_verify"))
+                {
+                    depth_of_ldt = Some(vm_state.jump_stack.len());
+                }
+            }
+            vm_state.step().unwrap();
+            if depth_of_ldt.is_some_and(|d| vm_state.jump_stack.len() < d) {
+                println!("ROUND-MARK {:>8} return", vm_state.cycle_count);
+                depth_of_ldt = Some(0);
+            }
+        }
+
+        let profile = generate_full_profile(
+            &snippet.entrypoint(),
+            program,
+            &PublicInput::new(claim_for_proof.input),
+            &non_determinism,
+        );
+        println!("{profile}");
+    }
+
     #[macro_rules_attr::apply(test)]
     fn benchmark_small_default_stark_static_memory() {
         benchmark_verifier(
             3,
             1 << 8,
-            Stark::default(),
+            Stark::default().with_ldt_choice(LdtChoice::Stir),
             MemoryLayout::conventional_static(),
         );
         benchmark_verifier(
             80,
             1 << 10,
-            Stark::default(),
+            Stark::default().with_ldt_choice(LdtChoice::Stir),
             MemoryLayout::conventional_static(),
         );
     }
@@ -1913,13 +2007,13 @@ mod benches {
         benchmark_verifier(
             3,
             1 << 8,
-            Stark::default(),
+            Stark::default().with_ldt_choice(LdtChoice::Stir),
             MemoryLayout::conventional_dynamic(),
         );
         benchmark_verifier(
             80,
             1 << 10,
-            Stark::default(),
+            Stark::default().with_ldt_choice(LdtChoice::Stir),
             MemoryLayout::conventional_dynamic(),
         );
     }
@@ -1928,7 +2022,8 @@ mod benches {
     #[macro_rules_attr::apply(test)]
     fn small_benchmark_different_fri_expansion_factors() {
         for log2_of_fri_expansion_factor in 1..=5 {
-            let stark = Stark::new(160, log2_of_fri_expansion_factor);
+            let stark =
+                Stark::new(160, log2_of_fri_expansion_factor).with_ldt_choice(LdtChoice::Stir);
             benchmark_verifier(10, 1 << 8, stark, MemoryLayout::conventional_static());
             benchmark_verifier(40, 1 << 9, stark, MemoryLayout::conventional_static());
             benchmark_verifier(80, 1 << 10, stark, MemoryLayout::conventional_static());
@@ -1941,7 +2036,8 @@ mod benches {
     fn big_benchmark_different_fri_expansion_factors() {
         let mem_layout = MemoryLayout::conventional_static();
         for log2_of_fri_expansion_factor in 2..=3 {
-            let stark = Stark::new(160, log2_of_fri_expansion_factor);
+            let stark =
+                Stark::new(160, log2_of_fri_expansion_factor).with_ldt_choice(LdtChoice::Stir);
             benchmark_verifier(25600, 1 << 19, stark, mem_layout);
             benchmark_verifier(51200, 1 << 20, stark, mem_layout);
             benchmark_verifier(102400, 1 << 21, stark, mem_layout);
@@ -1971,7 +2067,7 @@ mod benches {
             benchmark_verifier(
                 fact_arg,
                 expected_inner_padded_height,
-                Stark::default(),
+                Stark::default().with_ldt_choice(LdtChoice::Stir),
                 MemoryLayout::conventional_static(),
             );
         }
@@ -1983,12 +2079,13 @@ mod benches {
         stark: Stark,
         mem_layout: MemoryLayout,
     ) {
-        let (mut non_determinism, claim_for_proof) = prove_and_get_non_determinism_and_claim(
-            factorial_program_with_io(),
-            &[bfe!(factorial_argument)],
-            NonDeterminism::default(),
-            &stark,
-        );
+        let (mut non_determinism, claim_for_proof, proof_hints_pointer) =
+            prove_and_get_non_determinism_and_claim(
+                factorial_program_with_io(),
+                &[bfe!(factorial_argument)],
+                NonDeterminism::default(),
+                &stark,
+            );
 
         let claim_pointer = BFieldElement::new(1 << 30);
         encode_to_memory(&mut non_determinism.ram, claim_pointer, &claim_for_proof);
@@ -2002,17 +2099,17 @@ mod benches {
 
         let init_stack = [
             snippet.init_stack_for_isolated_run(),
-            vec![claim_pointer, default_proof_pointer],
+            vec![claim_pointer, default_proof_pointer, proof_hints_pointer],
         ]
         .concat();
         let code = snippet.link_for_isolated_run();
         let benchmark = execute_bench(&code, &init_stack, vec![], non_determinism.clone(), None);
         let benchmark = NamedBenchmarkResult {
             name: format!(
-                "{}_inner_padded_height_{}_fri_exp_{}",
+                "{}_inner_padded_height_{}_ldt_exp_{}",
                 snippet.entrypoint(),
                 inner_padded_height,
-                stark.fri_expansion_factor
+                1 << stark.log2_ldt_expansion_factor
             ),
             benchmark_result: benchmark,
             case: BenchmarkCase::CommonCase,

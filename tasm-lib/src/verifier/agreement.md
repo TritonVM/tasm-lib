@@ -1,0 +1,699 @@
+# Agreement of the Rust Verifier and the tasm Verifier
+
+This module proves that two verifiers agree:
+
+- the tasm verifier
+  [`StarkVerify`](crate::verifier::stark_verify::StarkVerify), and
+- the Rust verifier `triton_vm::stark::Verifier::verify`, from the branch
+  `autoresearch/stir` of `triton-vm`, which tasm-lib's `Cargo.toml` patches
+  in, for a `Stark` whose `ldt_choice` is `None` or `Some(LdtChoice::Stir)`.
+
+The low-degree test is STIR: with `ldt_choice` `None`, `Stark::ldt` uses
+STIR. The tasm verifier does not verify FRI proofs: `DeriveStirFromStark` and
+`stir_verify_for` panic at compile time if `ldt_choice` is
+`Some(LdtChoice::Fri)`. `stir_verify_for` picks `StirVerify::<k>` for the
+folding factor k of the `Stark`, one of 4, 8, 16 and 32; it panics on any
+other.
+
+Agreement is defined in section *Agreement of the Verifiers* of the
+autoresearch ground rules (`AUTORESEARCH.md`, §1, in the repository
+`triton-autoresearch`). Section [Definitions](#definitions) below restates it.
+
+Rounds and notation are those of section *The Interactive Oracle Proof* of the
+chapter
+[Soundness](https://github.com/TritonVM/triton-vm/blob/master/specification/src/soundness.md).
+The checks are those of its section *Verifier Checks*, with the rows of FRI
+replaced by the rows of section *Verifier Checks* of the chapter [STIR
+Soundness](https://github.com/TritonVM/triton-vm/blob/master/specification/src/stir-soundness.md).
+Notation for STIR is that of the latter chapter. Neither section is on `master`
+yet.
+
+## What It Means for This Document to Hold
+
+This document *holds* for a version of the code if the following four
+conditions are true of that version.
+
+1. **Each row is true.** Each row of section [The Checks](#the-checks) says:
+   whenever the Rust check fails, the tasm instructions fail, and whenever it
+   passes, they pass. The table in section [Transcript](#transcript) says the
+   two verifiers absorb and squeeze the same values in the same order. Each row
+   of section [Inputs](#inputs-from-nondeterminism) says the named check binds
+   the value. Each of these is true of the code, including the error IDs and
+   the order of operations.
+2. **The lists are complete.** Section [The Checks](#the-checks) has a row for
+   every way the Rust verifier can reject: every row and item of section
+   *Verifier Checks*, and every panic. Section
+   [Inputs](#inputs-from-nondeterminism) has a row for every value V₁ reads
+   that the prover controls, the proof hints included. A check or value missing
+   from these lists is a gap that the argument does not mention.
+3. **The argument is valid.** Given 1 and 2, section
+   [Proof of Agreement](#proof-of-agreement) derives the two clauses of
+   section [Definitions](#definitions).
+4. **The open items are the only failures.** Every place where a clause fails
+   is listed in section [Open Items](#open-items).
+
+If the document holds, then V₁ accepts a false claim with at most the
+probability that the chapter Soundness bounds for the Rust verifier, plus the
+probability of a collision of Tip5, plus the error ε_ND of the checks of
+section [Inputs](#inputs-from-nondeterminism) that hold only with high
+probability, plus the error ε_OOD of item 6, except where an open item says
+otherwise.
+
+This is why the document matters. The chapter bounds the soundness error of
+the Rust verifier only. Recursion accepts proofs through the tasm verifier.
+If V₁ accepts a proof that the Rust verifier rejects, the chapter's bound does
+not apply to V₁. If V₁ rejects a proof that the Rust verifier accepts, no
+false claim is accepted, but a valid proof cannot be verified recursively.
+
+The tests check condition 1 only on honest proofs (section
+[Transcript](#transcript)). For proofs that are not honest, conditions 1 to 4
+rest on reading the argument, and on the tests in `stir.rs` that change one
+item of an honest proof, or one word of the proof hints, and expect both
+verifiers, or V₁, to reject. At present, condition 2 is not established for
+the cells of `ram` outside the two encodings and the proof hints (item 4).
+Clause 1 fails for log₂ N < 8, and for a set of proofs of probability below
+2⁻¹⁵⁸ (item 5). Clause 2 fails with probability at most ε_OOD < Q · 2⁻¹⁵⁹
+(item 6). Items 3, 5 and 6 list these failures, so they are consistent with
+condition 4. Items 5 and 6 are accepted as they are: their probabilities are
+errors of completeness and of soundness that need no fix.
+
+## When to Update This Document
+
+A change to either verifier updates this document in the same pull request,
+and so does a change to section *Verifier Checks* of the chapter. What to
+update:
+
+- A check is added, removed, reordered, or changes its error ID: the row of
+  that check in section [The Checks](#the-checks).
+- A proof item is added or removed, or a squeeze moves: the table in section
+  [Transcript](#transcript). The sponge test in `stark_verify.rs` fails until
+  `StarkVerify::replay_rust_verifier_transcript` is changed the same way.
+- The number or order of the digests read from `NonDeterminism`, or the
+  layout of the proof hints, changes: section
+  [Inputs](#inputs-from-nondeterminism).
+- The tasm verifier reads a new value from `NonDeterminism` or from the proof
+  hints: a row in that table, naming the check that binds the value. A value
+  that no check binds makes the change unsound.
+- The rows of either section *Verifier Checks* change: the numbering C1 to
+  C20 and S1 to S8.
+
+A reviewer of such a change reads the rows it touches and checks that they
+still hold. Section [Open Items](#open-items) lists where agreement does not
+hold yet. Closing an item removes it.
+
+## Notation
+
+- N is the padded height.
+- H = ⟨g⟩ is the trace domain, and g its generator.
+- D = L₀ = o · ⟨ω⟩ is the initial STIR domain, with offset o and generator ω.
+- M is the number of full rounds of STIR. Full round i, for 1 ≤ i ≤ M, reads
+  the word vᵢ₋₁ on Lᵢ₋₁ at t_{i−1} queries, and samples sᵢ out-of-domain
+  points. The final round reads v_M at t_M queries. The folding factor is 𝗄,
+  the same in every round; it is 8 for the default parameters.
+- A query of round i is an index into Lᵢ₋₁. Its *folded index* is the index
+  modulo |Lᵢ₋₁| / 𝗄. A leaf of the tree of vᵢ₋₁ holds the 𝗄 values of vᵢ₋₁
+  at the points w with the same power w^𝗄; the folded index is its index.
+  The *root* of the leaf with folded index f is x = oᵢ · ωᵢ^f, with oᵢ and ωᵢ
+  the offset and generator of Lᵢ₋₁. Its points are x · ω'ʲ, 0 ≤ j < 𝗄, with
+  ω' = ωᵢ^(|Lᵢ₋₁|/𝗄) of order 𝗄.
+- Gᵢ is the quotient set of round i: the distinct points x^𝗄 of the queries,
+  then the out-of-domain points not among them, and nᵢ = |Gᵢ|. 𝖠𝗇𝗌ᵢ is the
+  map from Gᵢ to the answers, as in the chapter STIR Soundness. Aᵢ is the
+  interpolant of 𝖠𝗇𝗌ᵢ on Gᵢ, and Zᵢ = ∏(X − p) over p ∈ Gᵢ.
+- Wᵢ is the set of the points of the leaves that round i + 1 reveals, for
+  1 ≤ i ≤ M. G is the set of the distinct points x^𝗄 of the final queries,
+  and P the final polynomial.
+- 𝔼 is the extension field, with |𝔼| = p³.
+- y is the codeword that the verifier computes from the opened rows of the
+  tables, at the queried points (C16).
+- 𝛘 are the table-linking challenges, 𝛋 the quotient weights, α the
+  out-of-domain point, and 𝛍, 𝛎, 𝛄 the DEEP weights.
+- k = 4, the number of segments of the quotient, not to be confused with the
+  folding factor 𝗄. The quotient is split into the k + 1 segments s₀, …, s_k.
+  The prover claims the values σᵢ for sᵢ(αᵏ), 0 ≤ i < k, and τᵢ for sᵢ((ζα)ᵏ),
+  1 ≤ i ≤ k, where ζ is a fixed constant.
+- qⱼ(α) is the value of the j-th constraint at α, computed from the
+  out-of-domain rows.
+
+## Definitions
+
+A *claim* c is a Rust value of type `Claim`. A *proof* π is a Rust value of
+type `Proof`.
+
+The *single verifier* V₁ is a Triton VM program. It reads the `BFieldCodec`
+encodings of c and π from memory, calls `StarkVerify` on them and on an
+address in page 0 (the addresses below 2³²) of the *proof hints*, and halts.
+The proof hints are words of memory that `StarkVerify` reads in place of
+values it would otherwise compute (section
+[Inputs](#inputs-from-nondeterminism)).
+
+R(c, π) holds if `Verifier::verify(c, π)` returns `Ok(())`. If the Rust
+verifier panics, R(c, π) does not hold.
+
+Two proofs π and π' are *equivalent*, written π ≃ π', if they differ at most
+in these places:
+
+- the payloads of their `AuthenticationStructure` items, and
+- the field `auth_structure` of their `StirResponse` items.
+
+The tasm verifier reads the lengths of these fields, but none of their digests.
+It reads the authentication paths from `NonDeterminism` instead (section
+[Inputs](#inputs-from-nondeterminism)). So agreement is stated up to
+equivalence:
+
+1. **Completeness.** If R(c, π) holds, then V₁ halts on (c, π), with the
+   digests that `StarkVerify::update_nondeterminism` supplies, and with the
+   proof hints of `StarkVerify::proof_hints`, written with
+   `ProofHints::write_to_memory` to page 0 where they overlap neither
+   encoding.
+2. **Soundness.** Suppose V₁ halts on (c, π), with any value of
+   `NonDeterminism`. Then R(c, π') holds for some π' ≃ π, unless the prover
+   has found a collision of Tip5, or a sponge state from which the point γ of
+   section [Inputs](#inputs-from-nondeterminism) makes a check pass on a
+   false identity, or an out-of-domain point of the kind of item 6 of
+   section [Open Items](#open-items).
+
+The ground rules state clause 2 without equivalence, and as stated there it is
+false. Take a proof that both verifiers accept, and change one digest of an
+`AuthenticationStructure` item. The Rust verifier now rejects. V₁ still halts
+with the same nondeterminism, because it never reads that digest. Section
+[Open Items](#open-items) lists this as item 1.
+
+Clause 1 is false too, for proofs with N < 2⁸, and for proofs at which a
+challenge makes V₁ divide by zero where the Rust verifier does not. Clause 2
+fails for proofs at which an out-of-domain point is a point that the next
+round reads. Section [Proof of Agreement](#proof-of-agreement) shows why, and
+items 3, 5 and 6 of the open items list them.
+
+## Inputs from `NonDeterminism`
+
+A value that V₁ reads is *bound* if changing it either changes a challenge or
+makes a check fail, except with the probability ε_ND below. V₁ reads these
+values that the prover controls. The table names what binds each.
+
+| Value | Where | Bound by |
+| :--- | :--- | :--- |
+| The encoding of c | `ram` | The transcript, which absorbs c first (section [Transcript](#transcript)). |
+| The encoding of π | `ram` | Items that the transcript absorbs: the transcript. Table rows: the Merkle roots of the tables, by C15. STIR leaves: the STIR roots, by S5. Authentication structures: only their lengths are read (692), and they are not bound. |
+| The authentication paths | `digests` | The comparison of the computed root with the committed root: `assert_vector` with error 693 in `merkle_leaf_loop` of `StirVerify`, for S5; `assert_vector` with error 40 in `VerifyTableRows`, for C15. |
+| The map of the proof hints | `ram`, page 0 | 690 and 682, below. |
+| The folded indices in the stream of the proof hints | `ram`, page 0 | 690 and 682, below. |
+| The quotient values and polynomials in the stream of the proof hints | `ram`, page 0 | The checks at a random point γ below: error 689 for full rounds, 686 for the final round. |
+| Up to 9 words after the stream | `ram`, page 0 | Nothing: they enter only γ. |
+
+Section [Open Items](#open-items), item 4, concerns the cells of `ram` outside
+the two encodings and the proof hints.
+
+V₁ reads the digests with `merkle_step`, one digest per layer of the tree. A
+path from a leaf of a tree over n leaves has log₂ n digests. The paths come in
+this order:
+
+| Block | Tree | Leaves | Digests |
+| :--- | :--- | :--- | :--- |
+| i, for i = 1, …, M + 1 | vᵢ₋₁ | the distinct folded indices of round i, in the order of their first occurrence among the sampled indices | log₂(\|Lᵢ₋₁\| / 𝗄) per leaf |
+| M + 2 | main table | the t₀ indices sampled in round 1 | t₀ · log₂ \|D\| |
+| M + 3 | auxiliary table | the same | t₀ · log₂ \|D\| |
+| M + 4 | quotient table | the same | t₀ · log₂ \|D\| |
+
+Here round M + 1 is the final round. Within a table block, the paths come in
+the order of the sampled indices. The total is
+`StarkVerify::number_of_nondeterministic_digests_consumed`. It depends on the
+claim, because the number of distinct folded indices does.
+
+V₁ checks the paths of the STIR blocks after γ, in `merkle_loop`. Hashing a
+leaf overwrites the sponge, so V₁ records, per round, the root, the folded
+length L = |Lᵢ₋₁| / 𝗄, the folded indices and the leaves, and checks all
+paths after the final round. For each leaf, `merkle_leaf_loop` computes
+`Tip5::hash_varlen` of its 3𝗄 words, as the Rust verifier hashes a leaf,
+inlined: `sponge_init`, `sponge_absorb_mem`, the padding of `hash_varlen`, and
+`sponge_squeeze`. It then applies `merkle_step` from the node index L + f of
+the leaf with folded index f, until the node index is 1. Here f < L, since f
+is a sampled index masked with L − 1 (690). The order of the checks does not
+matter (section [The Checks](#the-checks)).
+
+**The proof hints.** The proof hints are the words that `ProofHints`
+describes: a *map* of 2|L₀|/𝗄 words, followed by a *stream*.
+`StarkVerify::proof_hints` computes them. `StirVerify` asserts that the first
+and the last address of the hints lie in page 0 (691). V₁ never writes page 0:
+`DynMalloc` allocates from page 1 on, and the static allocations lie at the
+top of the field.
+
+The stream holds, in order, per round i = 1, …, M + 1, with L = |Lᵢ₋₁| / 𝗄:
+
+- the distinct folded indices u₀, u₁, … of the round's queries, in order of
+  first occurrence, one per revealed leaf;
+- for i ≥ 2: for every point w ∈ Wᵢ₋₁ in order of the leaves, a value q_w,
+  which should be (g(w) − Aᵢ₋₁(w)) / Zᵢ₋₁(w), where g(w) is the revealed value
+  of vᵢ₋₁ at w;
+- for i ≤ M: the nᵢ coefficients of Aᵢ, then the nᵢ coefficients of the
+  polynomial Mᵢ below;
+- for i = M + 1: the coefficients of H = Σ (P − P(p)) / (X − p) over p ∈ G,
+  as many as P has.
+
+The polynomial Mᵢ is
+
+```text
+Mᵢ = Σ (Aᵢ − 𝖠𝗇𝗌ᵢ(p)) / (X − p) over p ∈ Gᵢ
+   + Σ (Aᵢ − Aᵢ(w) + q_w (Zᵢ − Zᵢ(w))) / (X − w) over w ∈ Wᵢ.
+```
+
+The map holds, for each round, the position k of uₖ at the offset L + uₖ.
+The folded lengths of the rounds are distinct powers of 2, so the rounds use
+disjoint offsets, in [L, 2L).
+
+*The folded indices.* V₁ samples the indices of a round as
+`Tip5::sample_indices` does (section [Transcript](#transcript)). For each
+sampled index, with folded index f, it reads pos = map[L + f] and asserts that
+u_pos = f and that pos is at most 1 plus the largest position so far (690).
+After the last index, it asserts that the number of revealed leaves is 1 plus
+the largest position (682). These checks make u₀, u₁, … the distinct folded
+indices in order of first occurrence, and their number that of the revealed
+leaves. Proof: map is a function, so one f has one position, and u_pos = f
+gives distinct f distinct positions. A position enters the set of positions
+seen only as 1 plus the largest so far, so the k-th distinct folded index to
+occur has position k. By 682, the positions seen are 0 to the number of leaves
+minus 1, and each is read: so u has no further entries.
+
+*The point γ.* After the last squeeze of the transcript, V₁ absorbs the
+stream into the sponge, rounded up to a multiple of 10 words, the rate of
+Tip5, and squeezes; γ ∈ 𝔼 is three words of the result. Then it checks:
+
+- For each full round i (689):
+
+  ```text
+  Σ (Aᵢ(γ) − 𝖠𝗇𝗌ᵢ(p)) / (γ − p) over p ∈ Gᵢ
+    + Σ (Aᵢ(γ) + q_w Zᵢ(γ) − g(w)) / (γ − w) over w ∈ Wᵢ = Mᵢ(γ).
+  ```
+
+  Here Aᵢ(γ) and Mᵢ(γ) come from the coefficients in the stream, by Horner's
+  rule, and Zᵢ(γ) = ∏(γ − p) over p ∈ Gᵢ from the points of Gᵢ. V₁ computes
+  the sum over w as Aᵢ(γ) · Σ_x 𝗄γ^(𝗄−1) / (γ^𝗄 − x^𝗄) over the roots x of the
+  leaves, plus Σ (q_w Zᵢ(γ) − g(w)) / (γ − w).
+- For the final round (686): Σ (P(γ) − a(p)) / (γ − p) over p ∈ G = H(γ),
+  where a(p) is the value that V₁ folded at p.
+
+These checks bind the stream: they pass on wrong values only if γ is a root of
+a nonzero polynomial of low degree. The points of Gᵢ other than its
+out-of-domain points lie in Lᵢ₋₁^𝗄, which is disjoint from Lᵢ ⊇ Wᵢ, as the
+chapter Completeness shows for STIR. So Gᵢ and Wᵢ are disjoint unless an
+out-of-domain point lies in Wᵢ; item 6 concerns that case. Suppose they are
+disjoint. The left side of 689, as a rational
+function of γ, has a pole at p ∈ Gᵢ unless Aᵢ(p) = 𝖠𝗇𝗌ᵢ(p), and a pole at
+w ∈ Wᵢ unless q_w = (g(w) − Aᵢ(w)) / Zᵢ(w), because the points of Gᵢ ∪ Wᵢ are
+distinct and only one term has a pole at each. Multiplied by
+∏(γ − p) ∏(γ − w), the difference of the two sides is a polynomial of degree
+less than 2nᵢ + |Wᵢ|, nonzero unless all these equalities hold and Mᵢ is the
+polynomial above. Since Aᵢ has nᵢ coefficients, Aᵢ(p) = 𝖠𝗇𝗌ᵢ(p) on Gᵢ makes
+Aᵢ the interpolant. In the final round, the same argument shows P(p) = a(p) on
+G, with a polynomial of degree less than |G| + deg P + 1.
+
+γ depends on all the values that the identities depend on. The sponge state
+after the transcript depends on the claim, the roots, the out-of-domain
+values and the challenges; the stream is absorbed after it; and the revealed
+leaves, which the transcript does not absorb, are fixed by the roots unless
+the prover finds a collision of Tip5 (S5). If Tip5 is a random oracle, each
+attempt gives a γ that is uniform in 𝔼 and independent of the identities. So a
+prover that evaluates Tip5 Q times passes a false identity with probability at
+most
+
+  ε_ND := Q · D / |𝔼|,
+
+with D the largest of 2nᵢ + |Wᵢ| over the full rounds and |G| + deg P + 1.
+Since nᵢ ≤ tᵢ₋₁ + sᵢ, |Wᵢ| ≤ 𝗄 tᵢ, |G| ≤ t_M and deg P ≤
+`Stir::final_degree`, D is at most 596 for the default parameters and 1197 in
+the proven regime, over 8 ≤ log₂ N ≤ 28. With |𝔼| > 2¹⁹¹, ε_ND < Q · 2⁻¹⁸⁰.
+
+The paths are bound by the following argument. A node of a tree has a node
+index; the root has index 1, and the children of node j have indices 2j and
+2j + 1. One `merkle_step` does this:
+
+- It reads a digest s, the sibling, from `NonDeterminism`.
+- If the node index j is even, it replaces the current digest d by hash(d, s).
+  If j is odd, by hash(s, d).
+- It replaces j by ⌊j / 2⌋.
+
+The loop stops at j = 1. Its last digest is a candidate for the root, and
+`assert_vector` compares it with the committed root.
+
+An accepted path *assigns* a digest to each node it touches: to the nodes on the
+path the digests it computes, and to their siblings the digests it reads. Now
+suppose two accepted paths of one tree assign different digests to the same
+node. Both paths assign the committed root to node 1. Follow the two paths up
+from that node. At the first node to which both assign the same digest, the two
+preimages are different. That is a collision of Tip5.
+
+So without a collision, the accepted paths of one tree assign one digest to each
+node they touch. These digests contain an authentication structure for the
+opened leaves, in the format of `MerkleTreeInclusionProof`. Put this
+authentication structure into π in place of the one there. The result is the
+proof π' ≃ π of clause 2. The Rust verifier reads the authentication
+structures only in `MerkleTreeInclusionProof::verify`, and does not absorb them.
+So every Rust check other than S5 and C15 has the same outcome on π' as on
+π.
+
+## Transcript
+
+Both verifiers keep one sponge, the *transcript*. Both start it in the state of
+`Tip5::init()`. The Rust verifier gets it from `ProofStream::try_from`, which
+sets the sponge to `Tip5::default()`, the same state. The tasm verifier calls
+`sponge_init` at its entry point.
+
+A proof item is absorbed if its `include_in_fiat_shamir_heuristic` is true.
+Both verifiers absorb such an item when they dequeue it:
+
+- The Rust verifier applies `pad_and_absorb_all` to the encoding of the item.
+- `DequeueNextAs` applies `AbsorbMultiple` to the discriminant and the payload
+  if the item has static size. Otherwise it applies `PadAndAbsorbAll` to the
+  discriminant, the length of the payload, and the payload. In both cases it
+  absorbs the same elements as the Rust verifier.
+
+The two verifiers absorb and squeeze in this order:
+
+| # | Rust verifier | tasm verifier |
+| :--- | :--- | :--- |
+| 1 | `alter_fiat_shamir_state_with(claim)` | `InstantiateFiatShamirWithClaim` |
+| 2 | dequeue `Log2PaddedHeight` | `DequeueNextAs` |
+| 3 | dequeue `MerkleRoot` (main) | `DequeueNextAs` |
+| 4 | `sample_scalars(Challenges::SAMPLE_COUNT)`: 𝛘 | `NewGenericDynClaim` |
+| 5 | dequeue `MerkleRoot` (auxiliary) | `DequeueNextAs` |
+| 6 | `sample_scalars(NUM_CONSTRAINTS)`: 𝛋 | `SampleScalarsStaticLengthDynMalloc` |
+| 7 | dequeue `MerkleRoot` (quotient) | `DequeueNextAs` |
+| 8 | `sample_scalars(1)`: α | `SampleScalarOne` |
+| 9 | dequeue 4 out-of-domain rows, 2 out-of-domain quotient segments | `DequeueNextAs`, six calls |
+| 10 | `LinearCombinationWeights::sample`: 𝛍, 𝛎, 𝛄 | `SampleScalarsStaticLengthDynMalloc` |
+| 11 | `Stir::verify`: dequeue `MerkleRoot` | `DequeueNextAs` |
+| 12 | for each full round i: `sample_scalars(1)`: zᵢ₋₁; dequeue `MerkleRoot`; `sample_scalars(sᵢ)`; dequeue `StirOutOfDomainValues`; `sample_indices`; dequeue `StirResponse`; `sample_scalars(1)`: ψᵢ | `StirVerify`, `round_loop`: `SampleScalarOne`, `DequeueNextAs`, `SampleScalars`, `DequeueNextAs`; `process_queries`: `sample_loop` or `sample_loop_out`, `dequeue_response`; `SampleScalarOne` |
+| 13 | final round: `sample_scalars(1)`: z_M; dequeue `Polynomial` | `StirVerify`, `final_round`: `SampleScalarOne`, `DequeueNextAs` |
+| 14 | final round: `sample_indices`; dequeue `StirResponse` | `process_queries`: `sample_loop`, `dequeue_response` |
+
+No `StirResponse` item is absorbed. `dequeue_response` reads a
+`StirResponse` as `DequeueNextAs` reads an item, without absorbing it, and
+checks its encoding (692; see C1).
+
+After step 14, the Rust verifier neither absorbs nor squeezes, so its
+transcript ends there. The tasm verifier's transcript ends there too: in
+`finish`, it then absorbs the stream of the proof hints and squeezes γ
+(section [Inputs](#inputs-from-nondeterminism)), which samples no challenge of
+the Rust verifier. After that, it calls `sponge_init` a second time, to hash
+the first STIR leaf whose path it checks.
+
+The test helper `test_verify_and_report_basic_features` in `stark_verify.rs`
+checks the table on honest proofs. It compares two sponge states:
+
+- the sponge state of V₁ on reaching the label `finish` of `StirVerify`, and
+- the sponge state at the end of the Rust transcript, which
+  `StarkVerify::replay_rust_verifier_transcript` computes. The replay calls the
+  same `ProofStream` methods as `Verifier::verify`, in the same order, and calls
+  `Stir::verify` itself.
+
+The tests that call this helper cover both memory layouts, the expansion
+factors 4 to 32, and the shortest execution, at the default folding factor.
+The tests `verify_from_stored_proof_output` and `verify_two_proofs` do not
+call it. The tests in `stir.rs` run `StirVerify` alone, at the folding factor
+that the environment variable `LOG2_K` selects. For proofs that are not
+honest, the argument is the table above.
+
+`sample_loop` and `Tip5::sample_indices` compute the same indices. Both
+squeeze 10 elements at a time until they have the requested number of
+indices, and drop the remaining elements of the last squeeze. Both skip the
+element p − 1. Both reduce the lower 32 bits of each remaining element modulo
+the length of the domain; the tasm verifier does this with `split`, then `and`
+with the length minus 1. `sample_loop_out`, used in the first round, does the
+same and also writes each index and the value of v₀ at it to the output.
+
+## The Checks
+
+The checks are numbered as follows:
+
+- C1 to C16 are the rows of the table in section *Verifier Checks* of the
+  chapter Soundness, in order. C6 to C13 are the rows of FRI, and do not apply.
+- S1 to S8 are the rows of the table in section *Verifier Checks* of the
+  chapter STIR Soundness, in order. S8, f₀(x) = y(x), is C16.
+- C17 to C20 are the four items, in order, of the list of checks in the chapter
+  Soundness that the chapter does not rely on.
+- P1 to P5 are panics of the Rust verifier. A panic counts as a rejection.
+
+Each row below names the tasm instructions that perform the check. A number in
+parentheses is an error ID, of `assert error_id` or `assert_vector error_id`.
+
+### Checks the Chapter Relies On
+
+| # | Check | tasm |
+| :--- | :--- | :--- |
+| C1 | The proof decodes to a sequence of proof items. | `vm_proof_iter::New` checks the size indicators of the proof (300, 301). `DequeueNextAs` checks the size indicators of each item: with error 620 if the item has static size, with two `eq assert` otherwise. `dequeue_response` checks the size indicators of a `StirResponse`: those of the item, of its authentication structure and of its leaves (692), and, in `unique_loop`, those of each leaf (683, 684). Decoding a `Polynomial` rejects a trailing zero coefficient; `DequeueNextAs::verify_last_xfe_is_non_zero_if_payload_is_polynomial` checks this with `assert`. |
+| C2 | Each item is of the kind the protocol expects next. | `DequeueNextAs` compares the discriminant with `eq assert`, and `dequeue_response` with `eq assert` (692). The calls of both come in the order of section [Transcript](#transcript). |
+| C3 | No item is missing. | `Drop` (50, 60). If V₁ dequeues past the last item, the item count exceeds the total, and 60 fails. |
+| C4 | log₂ N ≤ 28 | `push 29 dup 1 lt assert error_id 238` |
+| C5 | The quotient equation holds. | `AirConstraintEvaluation`, `DivideOutZerofiers` and `InnerProductOfXfes` compute Σⱼ κⱼ qⱼ(α) / Zⱼ(α), where Zⱼ is the zerofier of constraint j. Two calls of `HornerEvaluation` compute Σᵢ αⁱ σᵢ over 0 ≤ i < k, plus Σᵢ (ζα)ⁱ⁻¹ τᵢ over 1 ≤ i ≤ k. `assert_top_two_xfes_eq` (230, 231, 232) compares the two sides. The claim enters the equation through `NewGenericDynClaim`, which computes the terminals as `Challenges::new` does. |
+| C14 | t rows of the main, auxiliary and quotient tables are opened. | `assert` with errors 235, 236 and 237, and with error 41 inside `VerifyTableRows` |
+| C15 | The opened rows are in the trees of the main, auxiliary and quotient tables. | `VerifyTableRows`, once for each of `ColumnType::Main`, `Aux` and `Quotient`: `HashStaticSize` computes the leaf, a loop of `merkle_step` computes the root, and `assert_vector` (40) compares it with the committed root. |
+| C16 | f₀(x) = y(x), where y(x) is computed from the opened rows | `main_loop_body` computes y(x), and `assert_top_two_xfes_eq` (230, 231, 232) compares it with f₀(x). |
+
+The STIR checks are in `StirVerify`, in `verifier/stir.rs`:
+
+| # | Check | tasm |
+| :--- | :--- | :--- |
+| S1 | The proof decodes, and each item is of the kind the protocol expects next. | C1 and C2. |
+| S2 | Each full round sends sᵢ out-of-domain values. | `eq assert` (681) in `round_loop` |
+| S3 | Each round reveals the expected number of stacks of values: one per distinct folded index. | The checks 690 in `accept` count the distinct folded indices, with the map of the proof hints; `eq assert` (682) in `process_queries` compares the count with the number of leaves (section [Inputs](#inputs-from-nondeterminism)). |
+| S4 | Each stack has 𝗄 values. | `assert` on the size indicator of each leaf (683) and on its length (684), in `unique_loop` |
+| S5 | The revealed values are in the tree of the committed word. | `merkle_leaf_loop`, in `merkle_loop`: the leaf `hash_varlen` of each stack, a loop of `merkle_step` from its folded index, and `assert_vector` (693) against the root of its round (section [Inputs](#inputs-from-nondeterminism)) |
+| S6 | The final polynomial has degree less than d_M / 𝗄. | `lt assert` (685) checks that the number of coefficients is at most `Stir::final_degree` + 1. The last coefficient is not zero, by C1, so this is the same as degree ≤ `final_degree`. |
+| S7 | The final polynomial agrees with the folded values at the final queries. | The check at γ with error 686 (section [Inputs](#inputs-from-nondeterminism)). It passes if and only if the Rust check passes, except with the probability ε_ND. |
+| S8 | f₀(x) = y(x) at the point x of each first-round query | C16. |
+
+S2 and S4 are the checks `IncorrectNumberOfOutOfDomainValues` and
+`IncorrectRevealedLeafLength`. Before they were added to the Rust verifier, a
+proof with too few out-of-domain values or a short leaf made it panic, by an
+index out of bounds.
+
+`DeriveStirFromStark` writes the STIR parameters of the tasm verifier into
+memory. They equal those of `Stark::stir`: |D|, o, ω, t₀, t_M,
+`Stir::final_degree`, M, an upper bound on the length of the proof hints, and
+(tᵢ, sᵢ) for each full round. The test `parameters_in_memory_match_rust`
+compares them for every log₂ N from 8 to 28. The folding factor 𝗄 is not in
+memory: it is the parameter of `StirVerify::<𝗄>`, which `stir_verify_for`
+takes from `Stark::stir`.
+
+The values that the checks compare are computed as in `Stir::verify`. Let z
+be the folding challenge of the round, zᵢ₋₁ in section
+[Transcript](#transcript).
+
+- A leaf with folded index f, read in round i, has the root x and the points
+  wⱼ = x · ω'ʲ, 0 ≤ j < 𝗄, of section [Notation](#notation); its quotient-set
+  point is x^𝗄. `unique_loop` computes x = oᵢ · ωᵢ^f with `pow`.
+- In round 1, the answer at x^𝗄 is the value at z of the polynomial of degree
+  less than 𝗄 through the 𝗄 values vⱼ at the points wⱼ, as
+  `initial_in_domain_answers` computes with `fast_coset_interpolate`. V₁
+  computes it, in `fold`, by the barycentric formula
+  c · Σ vⱼ wⱼ / (z − wⱼ), with c = (z^𝗄 / x^𝗄 − 1) / 𝗄. This is the same
+  value, since the Lagrange polynomial of wⱼ for the zerofier X^𝗄 − x^𝗄 is
+  (X^𝗄 − x^𝗄) wⱼ / (𝗄 x^𝗄 (X − wⱼ)). The formula divides by z − wⱼ
+  (item 5).
+- In later rounds, the Rust verifier first replaces each value g at a point
+  w by the quotient (g − Aᵢ₋₁(w)) / Zᵢ₋₁(w), and multiplies it by the degree
+  correction (1 − (ψw)^e) / (1 − ψw), with e = nᵢ₋₁ + 1 and ψ the challenge
+  ψᵢ₋₁, or by e if ψw = 1, as in `subsequent_in_domain_answers`. V₁ reads the
+  quotient q_w from the proof hints instead; 689 binds it. In `fold_dc`, it
+  computes c · Σ q_wⱼ (1 − cⱼ) ω'ʲ / ((a − ω'ʲ)(1 − s ω'ʲ)), with a = z / x,
+  s = ψx and cⱼ = (ψ wⱼ)^e. This is the barycentric formula above, applied to
+  the corrected values, since wⱼ / (z − wⱼ) = ω'ʲ / (a − ω'ʲ) and
+  (1 − (ψwⱼ)^e) / (1 − ψwⱼ) = (1 − cⱼ) / (1 − s ω'ʲ). The powers ω'ʲ are
+  constants of the code, and cⱼ₋₁ = cⱼ · ω'^(−e). The formula divides by
+  a − ω'ʲ and by 1 − s ω'ʲ (item 5).
+- The quotient set is the in-domain points first, in order of the leaves,
+  then the out-of-domain points that differ from all previous points, as
+  `unique_by` keeps them. A point repeated among the queries has one leaf and
+  one answer. `collect_ood` compares an out-of-domain point with the in-domain
+  points only if it lies in the base field, since they all do. An in-domain
+  point keeps its own answer, and so does an out-of-domain point.
+
+The tasm verifier performs S5 after S6 and S7, and after γ; the Rust verifier
+performs it in each round. The tasm verifier also checks the agreement of the
+folded values with the next round (689) and S7 (686) only after the last
+squeeze, at γ; the Rust verifier uses the folded values as they are computed.
+The order of the checks does not matter, for two reasons. A verifier rejects if
+any one check fails, whatever the order. And the order does not change the
+transcript (section [Transcript](#transcript)).
+
+In C15, both verifiers open the rows at the indices that STIR sampled in its
+first round. In the Rust verifier these are `Postscript::first_round_indices`;
+in the tasm verifier, `StirVerify` returns them. The leaf of a row is
+`Tip5::hash_varlen` of the row. `HashStaticSize` computes the same digest:
+since the row has static length, `sponge_init`, absorbing and `sponge_squeeze`
+is `hash_varlen`.
+
+In C16, y(x) uses the weights sampled in step 10 of the transcript. They lie in
+memory from `*beqd_ws` on, in the order of `LinearCombinationWeights::sample`:
+first 𝛍 (main columns, then auxiliary columns), then ν₀, …, ν₄, then
+γ₀, …, γ₃. The value y(x) is γ₀ e₀ + γ₁ e₁ + γ₂ e₂ + γ₃ e₃, with the four DEEP
+values e₀, …, e₃ below. Each is a quotient (v(β) − v(x)) / (β − x). Here v is
+a linear combination of columns or segments, v(x) is its value on the opened
+row at x, and v(β) is its value on the out-of-domain row or segments, as the
+prover sent them.
+
+- e₀ and e₁: v is the combination of the main and auxiliary columns with 𝛍,
+  and β is α for e₀, gα for e₁. The tasm verifier computes v(x) with
+  `InnerProductOfThreeRowsWithWeights` (`MainElementType::Bfe`), and v(α) and
+  v(gα) once, before the loop, with `MainElementType::Xfe`. The Rust verifier
+  computes v(x) with `linearly_sum_main_and_aux_row`.
+- e₂: v = ν₀ s₀ + … + ν₃ s₃, and β = αᵏ.
+- e₃: v = ν₁ s₁ + … + ν₄ s₄, and β = (ζα)ᵏ.
+
+For e₂ and e₃, the tasm verifier uses `InnerProductOfXfes { length: 4 }`, on
+the opened segments and on the out-of-domain segments. The Rust verifier
+computes v(x) as `shared_part`, the combination of s₁, …, s₃, plus the term
+of s₀ or of s₄. It computes v(β) with `dropping_back(1)` or `skip(1)` on the
+segments.
+
+`Stark::deep_update` computes (v(x) − v(β)) / (x − β). This is the same
+quotient, with numerator and denominator negated.
+
+### Checks the Chapter Does Not Rely On
+
+| # | Check | tasm |
+| :--- | :--- | :--- |
+| C17 | `LdtParameterError`, `ArithmeticDomainError` | `DeriveStirFromStark` fails (680) exactly on the log₂ N from 8 to 28 for which `Stark::stir` fails, and on all others. Where the Rust verifier calls `ArithmeticDomain::generator_for_length` on H, the tasm verifier calls `PrimitiveRootOfUnity` (140) on \|H\| = \|D\| / (2 · expansion factor). |
+| C18 | `IncorrectNumberOfRowIndices`, `IncorrectNumberOfLowDegTestValues` | The number of revealed values: `assert` (234). The number of indices is t₀ by `sample_loop_out`. |
+| C19 | `LdtVerificationError::MerkleTreeError` | No check is needed. The STIR verifier builds no Merkle tree. |
+| C20 | `SuperfluousProofItems` | `Drop` (50, 60), in `call {drop_vm_proof_iter}`. The tasm verifier performs it after dequeuing the last item, which is before C16. The Rust verifier performs it last. |
+
+### Panics
+
+| # | Rust panic | tasm |
+| :--- | :--- | :--- |
+| P1 | A zerofier at α is 0, in `XFieldElement::inverse`. | `ZerofiersInverse`, called by `DivideOutZerofiers`: `x_invert` crashes on 0. |
+| P2 | A queried point of D equals α, gα, αᵏ or (ζα)ᵏ, in `Stark::deep_update`. | `main_loop_body`: `x_invert` crashes on 0. |
+| P3 | A point w of a leaf of a later round is a point of the previous quotient set, in the division by Z(w) in `subsequent_in_domain_answers`. | V₁ does not divide by Z(w), and does not crash. Such a w is an out-of-domain point (item 6). |
+| P4 | \|D\| ≥ 2³², in `ProofStream::sample_indices`. | Cannot happen: for log₂ N ≤ 28, `Stark::stir` gives \|D\| ≤ 2³¹. |
+| P5 | `Polynomial::interpolate` meets a repeated point. | Cannot happen: `unique_by` removes repeated points from the quotient set. |
+
+## Proof of Agreement
+
+**A bound on |D|.** V₁ halts only if 8 ≤ log₂ N ≤ 28 (238, 239), and only if
+`Stark::stir` has parameters for N (680). Then |D| ≤ 2³¹, by the test
+`parameters_in_memory_match_rust`. If R(c, π) holds, then log₂ N ≤ 28 by C4,
+and `Stark::stir` has parameters for N by C17.
+
+**Soundness.** Suppose V₁ halts on (c, π) with some value of `NonDeterminism`.
+By section [Transcript](#transcript), V₁ dequeues the same items as the Rust
+verifier, absorbs the same items, and squeezes the same challenges. By section
+[The Checks](#the-checks), whenever one of C1 to C20, S1 to S8 or P1 to P5
+fails in the Rust verifier, the tasm instructions for it fail in V₁. There are
+three exceptions:
+
+- S7, and the values of later rounds: V₁ checks them at γ, and its checks
+  pass on a failing Rust check, or on proof hints other than those the Rust
+  verifier's values give, only with the probability ε_ND of section
+  [Inputs](#inputs-from-nondeterminism). Outside that event, the checks 689
+  make Aᵢ the interpolant of 𝖠𝗇𝗌ᵢ and each q_w the Rust verifier's quotient,
+  so V₁ folds the same values as the Rust verifier, and 686 makes P agree with
+  them on G.
+- P3: if a point of Wᵢ lies in Gᵢ, the Rust verifier panics and V₁ need not
+  crash. The point is then an out-of-domain point of round i, and item 6
+  bounds the probability of this event.
+- S5 and C15 check authentication structures, which V₁ does not read. For
+  these, the statement holds with π' in place of π. Here π' ≃ π is the proof
+  that section [Inputs](#inputs-from-nondeterminism) builds from the accepted
+  paths, and the statement fails only if the prover has found a collision of
+  Tip5. The other checks have the same outcome on π' as on π.
+
+So the Rust verifier accepts (c, π').
+
+**Completeness.** Suppose R(c, π) holds. `update_nondeterminism` supplies the
+authentication paths that
+`MerkleTreeInclusionProof::into_authentication_paths` computes from the
+authentication structures of π, in the order of section
+[Inputs](#inputs-from-nondeterminism). The Rust verifier accepted these
+structures, so the paths reach the committed roots. `StarkVerify::proof_hints`
+supplies the proof hints, computed by `ProofHints::new` from the postscript of
+`Stir::verify` and the revealed leaves: the distinct folded indices in order
+of first occurrence, which pass 690 and 682, and the values and polynomials of
+section [Inputs](#inputs-from-nondeterminism), which satisfy the identities
+of 689 and 686 at every point. They lie in page 0 and pass 691, and their
+length is at most the bound that `DeriveStirFromStark` writes.
+
+The identities and the folds divide, where the Rust verifier does not, by z −
+wⱼ, by 1 − ψwⱼ, by γ − p for p ∈ Gᵢ ∪ Wᵢ ∪ G, by γ^𝗄 − x^𝗄 for the roots x of
+the leaves, and by γ. `x_invert` crashes on 0 there (item 5). Outside these
+events, V₁ halts.
+
+Each tasm check of section [The Checks](#the-checks) tests the same equation as
+the Rust check it is listed with, so it passes when the Rust check passes. The
+tasm checks also use instructions that crash on operands of 2³² or more:
+`div_mod`, `lt`, `log_2_floor`, `pow`, `split`, `and` and `merkle_step`. Their
+operands are at most |D|, a node index below 2 · |D|, the size of a quotient
+set, the exponent nᵢ + 1, or a position of the map below the number of leaves,
+and |D| ≤ 2³¹ by the bound on |D|.
+
+The tasm verifier also performs checks that the Rust verifier does not perform.
+V₁ halts on (c, π) only if π passes these as well:
+
+- log₂ N ≥ 8 (239). The Rust verifier uses N only through the length of the
+  randomized trace, `Stark::randomized_trace_len`, and the parameters of
+  `Stark::stir`. For the default parameters, these are the same for every log₂
+  N ≤ 8. So a prover that writes log₂ N = 7 into an otherwise honest proof gets
+  a proof that the Rust verifier accepts and V₁ rejects. This contradicts
+  clause 1; see item 3. An honest prover never writes N < 2⁸.
+- The size limits of `New` and `DequeueNextAs`:
+  - the proof has fewer than 2²⁶ words (302),
+  - the proof has fewer than `MAX_NUM_PROOF_ITEMS` items (303),
+  - each item of dynamic size has fewer than 2²² words, and a `StirResponse`
+    has fewer than 2²² leaves and 2²² digests (692),
+  - the proof, its length and their sum are u32 (`pop_count`).
+
+  See item 3.
+- The challenges are stored where `AirConstraintEvaluation` reads them (233).
+  This depends only on the memory layout, not on c or π.
+- The checks 689, 690 and 691 of the proof hints. They pass on the proof
+  hints that `StarkVerify::proof_hints` supplies, as shown above.
+
+## Open Items
+
+1. **The definition of agreement.** Clause 2 of the ground rules is false as
+   stated, because the tasm verifier does not read the digests of the
+   authentication structures of π (section [Definitions](#definitions)). This
+   document proves clause 2 up to equivalence. The ground rules should state it
+   that way.
+2. **The bound on N.** Closed: both verifiers accept log₂ N ≤ 28 only (C4).
+3. **Completeness at the edges.** Clause 1 is false: the Rust verifier accepts
+   proofs with log₂ N < 8 that V₁ rejects with 239 (section
+   [Proof of Agreement](#proof-of-agreement)). Either the Rust verifier should
+   reject log₂ N < 8, or V₁ should accept it. No proof has been run that shows
+   this; the argument is from `Verifier::verify`. The size limits are a
+   second gap: no honest proof with N ≤ 2²⁸ and the parameters in use fails
+   them, but this document does not show that every proof the Rust verifier
+   accepts stays within them.
+4. **Memory outside the encodings.** Clause 2 allows any value of
+   `NonDeterminism`, including values of `ram` at addresses outside the
+   encodings of c and π and the proof hints. This document does not show that
+   V₁ writes each such cell before it reads it. For example, `DynMalloc` reads
+   its state from memory before writing it. Error 70 bounds that state, so a
+   preset value only selects a different free page, but the pages themselves
+   could be preset too. A cell that V₁ reads before writing, and that no check
+   binds, is unintended nondeterminism in the sense of the ground rules.
+   Closing this item means listing every cell V₁ reads before writing, and
+   naming the check that binds each.
+5. **Completeness up to bad challenges.** V₁ rejects an honest proof if it
+   divides by zero where the Rust verifier does not (section
+   [Proof of Agreement](#proof-of-agreement)): if the folding challenge zᵢ₋₁
+   of round i is a point of Lᵢ₋₁, if ψᵢ w = 1 for a point w of Lᵢ, or if γ lies
+   in Gᵢ ∪ Wᵢ ∪ G or is 0. The Rust verifier interpolates instead, uses the
+   value e of the degree correction at ψw = 1, and does not compute γ. For a
+   proof chosen independently of Tip5, this happens with probability at most
+   (Σᵢ |Lᵢ| + Σᵢ |Lᵢ| + 2¹⁴) / |𝔼| < 2⁻¹⁵⁸, since the domains halve from one
+   round to the next and Σᵢ |Lᵢ| < 2 |D| ≤ 2³². A prover who wants a proof that
+   only V₁ rejects can grind for one, but cannot make V₁ accept more.
+   Accepted: this probability is a completeness error of V₁.
+6. **Soundness up to a bad out-of-domain point.** If an out-of-domain point
+   of round i lies in Wᵢ, the Rust verifier divides by Zᵢ(w) = 0 and panics.
+   V₁ does not divide by Zᵢ(w), and the checks 689 then leave q_w free, so V₁
+   may accept. The out-of-domain points are challenges: a prover that
+   evaluates Tip5 Q times finds one in some Lᵢ with probability at most
+
+     ε_OOD := Q · Σᵢ sᵢ |Lᵢ| / |𝔼| < Q · 2⁻¹⁵⁹,
+
+   for sᵢ = 2 and Σ over i ≥ 1 of |Lᵢ| < |D| ≤ 2³¹. The chapter STIR
+   Soundness counts such a point as bad, within ε_out. Accepted: ε_OOD is a
+   soundness error of V₁, added to the bound of section
+   [What It Means for This Document to Hold](#what-it-means-for-this-document-to-hold).

@@ -1,8 +1,8 @@
 use triton_vm::prelude::*;
 
 use crate::prelude::*;
-use crate::verifier::stark_verify::NUM_PROOF_ITEMS_EXCLUDING_FRI;
-use crate::verifier::stark_verify::NUM_PROOF_ITEMS_PER_FRI_ROUND;
+use crate::verifier::stark_verify::NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS;
+use crate::verifier::stark_verify::NUM_PROOF_ITEMS_PER_LDT_ROUND;
 use crate::verifier::vm_proof_iter::shared::vm_proof_iter_type;
 
 /// Create a new `VmProofIter` instance.
@@ -17,11 +17,11 @@ impl New {
     pub const FIRST_PROOF_ITEM_OFFSET: u64 = 4;
     pub const MAX_PROOF_SIZE: usize = 1 << 26;
 
-    const MAX_NUMBER_OF_FRI_ROUNDS: usize = 24;
-    const SAFETY_MARGIN_PER_FRI_ROUND: usize = 1;
-    pub const MAX_NUM_PROOF_ITEMS: usize = Self::MAX_NUMBER_OF_FRI_ROUNDS
-        * (NUM_PROOF_ITEMS_PER_FRI_ROUND + Self::SAFETY_MARGIN_PER_FRI_ROUND)
-        + NUM_PROOF_ITEMS_EXCLUDING_FRI;
+    const MAX_NUMBER_OF_LDT_ROUNDS: usize = 24;
+    const SAFETY_MARGIN_PER_LDT_ROUND: usize = 1;
+    pub const MAX_NUM_PROOF_ITEMS: usize = Self::MAX_NUMBER_OF_LDT_ROUNDS
+        * (NUM_PROOF_ITEMS_PER_LDT_ROUND + Self::SAFETY_MARGIN_PER_LDT_ROUND)
+        + NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS;
 }
 
 impl BasicSnippet for New {
@@ -144,6 +144,27 @@ mod tests {
     use crate::rust_shadowing_helper_functions;
     use crate::test_prelude::*;
     use crate::verifier::vm_proof_iter::shared::vm_proof_iter_struct::VmProofIter;
+
+    #[test]
+    fn proof_item_counts_agree_with_triton_vm() {
+        use crate::verifier::stir;
+
+        let stark = Stark::default();
+        for log2_padded_height in stir::MIN_LOG2_PADDED_HEIGHT..=stir::MAX_LOG2_PADDED_HEIGHT {
+            let padded_height = 1 << log2_padded_height;
+            let Ok(num_items) = stark.num_proof_items(padded_height) else {
+                continue;
+            };
+            let num_rounds = stark.stir(padded_height).unwrap().round_queries().len();
+            let expected =
+                NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS + NUM_PROOF_ITEMS_PER_LDT_ROUND * num_rounds;
+            assert_eq!(
+                expected, num_items,
+                "log₂ of padded height: {log2_padded_height}"
+            );
+            assert!(num_items <= New::MAX_NUM_PROOF_ITEMS);
+        }
+    }
 
     #[macro_rules_attr::apply(test)]
     fn vm_proof_iter_new_pbt() {
