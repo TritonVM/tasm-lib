@@ -94,7 +94,7 @@ impl BasicSnippet for Log2Floor {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x7bfd5ca5e8edfbc3.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x2ff87f01a6a5cb7c.into());
         sign_offs
     }
 }

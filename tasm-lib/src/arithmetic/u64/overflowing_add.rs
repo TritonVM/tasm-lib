@@ -83,7 +83,7 @@ impl BasicSnippet for OverflowingAdd {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x74236dd94b790744.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x48e7f3db4b36a262.into());
         sign_offs
     }
 }

@@ -75,7 +75,7 @@ impl BasicSnippet for Incr {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x74da877d9b7fb079.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xe7a2d78ee9ace271.into());
         sign_offs
     }
 }

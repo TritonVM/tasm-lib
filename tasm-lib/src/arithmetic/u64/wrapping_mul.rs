@@ -81,7 +81,7 @@ impl BasicSnippet for WrappingMul {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x78cffba2f30c962e.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x40c1ad1f09a089fe.into());
         sign_offs
     }
 }

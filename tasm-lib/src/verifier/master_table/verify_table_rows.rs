@@ -6,8 +6,9 @@ use triton_vm::table::master_table::MasterAuxTable;
 use triton_vm::table::master_table::MasterMainTable;
 use twenty_first::math::x_field_element::EXTENSION_DEGREE;
 
-use crate::hashing::algebraic_hasher::hash_static_size::HashStaticSize;
 use crate::prelude::*;
+use itertools::Itertools;
+use twenty_first::tip5::RATE;
 
 #[derive(Debug, Copy, Clone, Display, EnumIter)]
 pub enum ColumnType {
@@ -39,6 +40,11 @@ impl VerifyTableRows {
     }
 }
 
+/// The largest Merkle tree height that [`VerifyTableRows`] accepts.
+// ponytail: 31, not 32, so that `num_leaves` is a u32 for `lt`; 2^28 padded
+// height with expansion factor 4 needs height 31.
+const MAX_HEIGHT: usize = 31;
+
 impl BasicSnippet for VerifyTableRows {
     fn parameters(&self) -> Vec<(DataType, String)> {
         vec![
@@ -67,100 +73,156 @@ impl BasicSnippet for VerifyTableRows {
 
     fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
         let entrypoint = self.entrypoint();
+        let size = self.row_size();
+        let absorb_full_chunks = triton_asm![sponge_absorb_mem; size / RATE];
 
-        let hash_row = library.import(Box::new(HashStaticSize {
-            size: self.row_size(),
-        }));
-
-        let loop_over_auth_path_digests_label =
-            format!("{entrypoint}_loop_over_auth_path_elements");
-        let loop_over_auth_paths_code = triton_asm!(
-            {loop_over_auth_path_digests_label}:
-                merkle_step                 // move up one level in the Merkle tree
-                recurse_or_return           // break loop if node_index is 1
+        // The last chunk of a row is its last `r` words followed by the padding
+        // of `hash_varlen`, a one and zeros. A static buffer holds that padding
+        // from word `r` on; per row, the last `r` words are copied into it and
+        // the buffer is absorbed from memory.
+        let r = size % RATE;
+        let buffer = library.kmalloc(RATE.try_into().unwrap()).write_address();
+        let padding = [vec![bfe!(1)], vec![bfe!(0); RATE - r - 1]].concat();
+        let write_padding = padding
+            .chunks(5)
+            .enumerate()
+            .flat_map(|(i, chunk)| {
+                let pushes = chunk
+                    .iter()
+                    .rev()
+                    .flat_map(|&w| triton_asm!(push { w }))
+                    .collect_vec();
+                let address = buffer + bfe!((r + 5 * i) as u64);
+                triton_asm!({&pushes} push {address} write_mem {chunk.len()} pop 1)
+            })
+            .collect_vec();
+        let read_r = (0..r)
+            .collect_vec()
+            .chunks(5)
+            .flat_map(|chunk| triton_asm!(read_mem {chunk.len()}))
+            .collect_vec();
+        let write_r = (0..r)
+            .collect_vec()
+            .chunks(5)
+            .flat_map(|chunk| triton_asm!(write_mem {chunk.len()}))
+            .collect_vec();
+        let copy_last_words = if r == 0 {
+            triton_asm!(push { buffer })
+        } else {
+            triton_asm!(
+                // _ g g g g p
+                dup 0 addi {r - 1} {&read_r} pop 1
+                push {buffer} {&write_r}
+                // _ g g g g p (buffer + r)
+                pick 1 addi {r} place 5
+                addi {-(r as i64)}
+            )
+        };
+        let absorb_last_chunk = triton_asm!(
+            // _ g g g g p, p the address of the last r words
+            {&copy_last_words}
+            // _ (p + r) g g g g buffer
+            sponge_absorb_mem
+            pop 5
+            // _ (p + r)
         );
 
-        let loop_over_rows_label = format!("{entrypoint}_loop_over_rows");
-        let loop_over_rows_code = triton_asm!(
-            // Invariant: _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index *row_elem [mt_root]
+        // One row loop per tree height, with the authentication path unrolled.
+        // The loop hashes the rows inline and ends by comparing the row pointer
+        // with the end of the rows, so that `recurse_or_return` controls it.
+        // ponytail: heights 0..=MAX_HEIGHT cover every domain of the field.
+        let loop_label = |h: usize| format!("{entrypoint}_loop_over_rows_height_{h}");
+        let loop_over_rows = |h: usize| {
+            let loop_over_rows_label = loop_label(h);
+            let auth_path = triton_asm![merkle_step; h];
+            triton_asm!(
+            // Invariant: _ num_leaves *merkle_tree_root *fri_revealed_leaf_index *rows_end *row [mt_root]
             {loop_over_rows_label}:
-                // Check end-loop condition
-                dup 9
-                push 0
-                eq
-                skiz
-                    return
+                sponge_init
+                push 0 push 0 push 0 push 0
+                pick 9
+                // _ num_leaves *mtr *fri *rows_end [mt_root] g g g g *row
+                {&absorb_full_chunks}
+                {&absorb_last_chunk}
+                place 5
+                // _ num_leaves *mtr *fri *rows_end *row_next [mt_root]
 
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index *row_elem [mt_root]
-
-                push 1
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index *row_elem [mt_root] 1
-
-                /* 2. */
                 dup 7
                 read_mem 1
-                push {EXTENSION_DEGREE + 2}
-                add
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index *row_elem [mt_root] 1 fri_revealed_leaf_index (*fri_revealed_leaf_index + 4)
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index *row_elem [mt_root] 1 fri_revealed_leaf_index *fri_revealed_leaf_index_next
-
+                addi {EXTENSION_DEGREE + 2}
                 swap 9
                 pop 1
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index_next *row_elem [mt_root] 1 fri_revealed_leaf_index
-
+                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] fri_revealed_leaf_index
                 dup 10
                 add
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index_next *row_elem [mt_root] 1 node_index
+                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] node_index
 
-                /* 3. */
-                dup 7
-                call {hash_row}
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index_next *row_elem [mt_root] 1 node_index [row_digest] *row_elem_next
+                sponge_squeeze
+                place 9 place 9 place 9 place 9 place 9
+                pop 5
+                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 node_index [row_digest]
 
-                swap 13
-                pop 1
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index_next *row_elem_next [mt_root] 1 node_index [row_digest]
+                {&auth_path}
+                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 1 [calculated_root]
 
-                call {loop_over_auth_path_digests_label}
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index_next *row_elem_next [mt_root] 1 1 [calculated_root]
-
-                swap 2
-                swap 4
-                swap 6
-                pop 1
-                swap 2
-                swap 4
-                pop 1
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index_next *row_elem_next [mt_root] [calculated_root]
-
+                pick 5 pop 1
                 assert_vector error_id 40
-                // _ remaining_iterations num_leaves *merkle_tree_root *fri_revealed_leaf_index_next *row_elem_next [mt_root]
+                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root]
 
-                swap 9
-                push -1
-                add
-                swap 9
-                // _ (remaining_iterations - 1) num_leaves *merkle_tree_root *fri_revealed_leaf_index_next *row_elem_next [mt_root]
-
-                recurse
-
-                {&loop_over_auth_paths_code}
-        );
+                recurse_or_return
+            )
+        };
+        let loops = (0..=MAX_HEIGHT)
+            .flat_map(loop_over_rows)
+            .collect::<Vec<_>>();
+        // Binary search over the heights `lo..=hi`: calls the row loop of
+        // the height with `2^height = num_leaves`.
+        let node_label = |lo: usize, hi: usize| {
+            if lo == hi {
+                loop_label(lo)
+            } else {
+                format!("{entrypoint}_dispatch_{lo}_{hi}")
+            }
+        };
+        let mut nodes = vec![];
+        let mut pending = vec![(0, MAX_HEIGHT)];
+        while let Some((lo, hi)) = pending.pop() {
+            if lo == hi {
+                continue;
+            }
+            let mid = (lo + hi) / 2;
+            let (upper, lower) = (node_label(mid + 1, hi), node_label(lo, mid));
+            let then = format!("{}_then", node_label(lo, hi));
+            nodes.extend(triton_asm!(
+                {node_label(lo, hi)}:
+                    dup 9 push {1_u64 << mid} lt  // height > mid
+                    push 1 swap 1
+                    skiz call {then}
+                    skiz call {lower}
+                    return
+                {then}:
+                    pop 1
+                    call {upper}
+                    push 0
+                    return
+            ));
+            pending.extend([(lo, mid), (mid + 1, hi)]);
+        }
+        let root = node_label(0, MAX_HEIGHT);
+        let dispatch = triton_asm!(call { root });
 
         triton_asm!(
             // _ num_combination_codeword_checks merkle_tree_height *merkle_tree_root *fri_revealed *table_rows
             {entrypoint}:
-
+                {&write_padding}
                 swap 1
-                push {1 + EXTENSION_DEGREE}
-                add
+                addi {1 + EXTENSION_DEGREE}
                 swap 1
                 // _ num_combination_codeword_checks merkle_tree_height *merkle_tree_root (*fri_revealed_first_elem.0) *table_rows
 
                 // Verify length of `rows`
                 read_mem 1
-                push 2
-                add
+                addi 2
                 swap 1
                 // _ num_combination_codeword_checks merkle_tree_height *merkle_tree_root (*fri_revealed_first_elem.0) *table_rows[0] length
 
@@ -172,22 +234,29 @@ impl BasicSnippet for VerifyTableRows {
                 swap 3
                 push 2
                 pow
-                // _ num_combination_codeword_checks *table_rows[0] *merkle_tree_root (*fri_revealed_first_elem.0) (2^merkle_tree_height)
                 // _ num_combination_codeword_checks *table_rows[0] *merkle_tree_root (*fri_revealed_first_elem.0) num_leaves
 
-                swap 3
-                // _ num_combination_codeword_checks num_leaves *merkle_tree_root (*fri_revealed_first_elem.0) *table_rows[0]
-
-                dup 2
-                push {Digest::LEN - 1}
+                place 4
+                pick 3
+                push {size}
+                mul
+                dup 3
                 add
+                // _ num_leaves *table_rows[0] *merkle_tree_root (*fri_revealed_first_elem.0) *rows_end
+
+                pick 3
+                // _ num_leaves *merkle_tree_root (*fri_revealed_first_elem.0) *rows_end *table_rows[0]
+
+                dup 3
+                addi {Digest::LEN - 1}
                 read_mem {Digest::LEN}
                 pop 1
+                // _ num_leaves *merkle_tree_root (*fri_revealed_first_elem.0) *rows_end *table_rows[0] [mt_root]
 
-                // _ num_combination_codeword_checks num_leaves *merkle_tree_root (*fri_revealed_first_elem.0) *table_rows[0] [mt_root]
-
-                call {loop_over_rows_label}
-                // _ 0 num_leaves *merkle_tree_root *fri_revealed_leaf_index_next *row_elem_next [mt_root]
+                {&dispatch}
+                // all rows are verified, also when no height matched
+                dup 6 dup 6 eq assert error_id 42
+                // _ num_leaves *merkle_tree_root *fri_revealed_next *rows_end *rows_end [mt_root]
 
                 pop 5
                 pop 5
@@ -195,7 +264,8 @@ impl BasicSnippet for VerifyTableRows {
 
                 return
 
-            {&loop_over_rows_code}
+            {&nodes}
+            {&loops}
         )
     }
 }
@@ -377,6 +447,24 @@ mod tests {
                 )?;
             }
             *sponge_arg = Some(sponge);
+
+            // The static buffer for the last chunk, the snippet's only static
+            // allocation (at -(RATE + 1) in an isolated run), ends up holding the
+            // last row's last words and the padding.
+            let buffer = -bfe!(RATE as u64 + 1);
+            let r = self.row_size() % RATE;
+            let row_end = table_rows_pointer
+                + bfe!(1 + (self.row_size() as u64) * u64::from(num_combination_codeword_checks));
+            for i in 0..RATE {
+                let word = if i < r {
+                    memory[&(row_end - bfe!((r - i) as u64))]
+                } else if i == r {
+                    bfe!(1)
+                } else {
+                    bfe!(0)
+                };
+                memory.insert(buffer + bfe!(i as u64), word);
+            }
 
             Ok(Vec::new())
         }

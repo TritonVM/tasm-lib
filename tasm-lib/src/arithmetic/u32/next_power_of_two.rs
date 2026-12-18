@@ -108,7 +108,7 @@ impl BasicSnippet for NextPowerOfTwo {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x9c6d560362ef679c.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x1e8f2e3c16191397.into());
         sign_offs
     }
 }

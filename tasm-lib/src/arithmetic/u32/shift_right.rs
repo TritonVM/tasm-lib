@@ -82,7 +82,7 @@ impl BasicSnippet for ShiftRight {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0xdc9f22710b9c1837.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x565a793c331c593f.into());
         sign_offs
     }
 }
