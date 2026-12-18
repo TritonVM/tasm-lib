@@ -365,25 +365,29 @@ mod tests {
         }
     }
 
-    #[macro_rules_attr::apply(test)]
-    fn benchmark() {
-        let (code_0, _) = program(0);
-        let (code_1, keccak) = program(1);
-        let memory = initial_memory(&keccak, &[0x0123_4567_89ab_cdef; 25]);
-        let nondeterminism = NonDeterminism::default().with_ram(memory);
-        let base = execute_bench(
-            &code_0,
-            &crate::empty_stack(),
-            vec![],
-            nondeterminism.clone(),
-            None,
-        );
-        let one = execute_bench(&code_1, &crate::empty_stack(), vec![], nondeterminism, None);
-        let result = one - base;
-        write_benchmarks(vec![NamedBenchmarkResult {
-            name: "tasmlib_hashing_keccak_f1600".to_string(),
-            benchmark_result: result,
-            case: BenchmarkCase::CommonCase,
-        }]);
+    mod benches {
+        use super::*;
+
+        #[macro_rules_attr::apply(test)]
+        fn benchmark() {
+            let (code_0, _) = program(0);
+            let (code_1, keccak) = program(1);
+            let memory = initial_memory(&keccak, &[0x0123_4567_89ab_cdef; 25]);
+            let nondeterminism = NonDeterminism::default().with_ram(memory);
+            let base = execute_bench(
+                &code_0,
+                &crate::empty_stack(),
+                vec![],
+                nondeterminism.clone(),
+                None,
+            );
+            let one = execute_bench(&code_1, &crate::empty_stack(), vec![], nondeterminism, None);
+            let result = one - base;
+            write_benchmarks(vec![NamedBenchmarkResult {
+                name: "tasmlib_hashing_keccak_f1600".to_string(),
+                benchmark_result: result,
+                case: BenchmarkCase::CommonCase,
+            }]);
+        }
     }
 }

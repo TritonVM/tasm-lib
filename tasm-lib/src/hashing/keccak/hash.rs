@@ -911,47 +911,51 @@ mod tests {
         full - base
     }
 
-    /// Every dedicated snippet, on a 32-byte input as the common case and a
-    /// 1000-byte input as the "worst case". The cost grows with the input, and
-    /// for SHAKE with the output, without bound: the second case is a larger
-    /// sample, not a bound. SHAKE's output is as long as its input.
-    #[macro_rules_attr::apply(test)]
-    fn benchmark() {
-        let cases = [
-            (BenchmarkCase::CommonCase, 32),
-            (BenchmarkCase::WorstCase, 1000),
-        ];
-        for function in KeccakFunction::ALL {
-            let mut dynamic = vec![];
-            let mut fixed = vec![];
-            for (case, n) in cases {
-                let input = (0..n).map(|i| (i * 37 + 11) as u8).collect::<Vec<_>>();
-                let output_len = output_len(function, n);
-                let mut arguments = vec![INPUT_ADDRESS, n as u64];
-                if function.digest_len().is_none() {
-                    arguments.push(output_len as u64);
+    mod benches {
+        use super::*;
+
+        /// Every dedicated snippet, on a 32-byte input as the common case and a
+        /// 1000-byte input as the "worst case". The cost grows with the input, and
+        /// for SHAKE with the output, without bound: the second case is a larger
+        /// sample, not a bound. SHAKE's output is as long as its input.
+        #[macro_rules_attr::apply(test)]
+        fn benchmark() {
+            let cases = [
+                (BenchmarkCase::CommonCase, 32),
+                (BenchmarkCase::WorstCase, 1000),
+            ];
+            for function in KeccakFunction::ALL {
+                let mut dynamic = vec![];
+                let mut fixed = vec![];
+                for (case, n) in cases {
+                    let input = (0..n).map(|i| (i * 37 + 11) as u8).collect::<Vec<_>>();
+                    let output_len = output_len(function, n);
+                    let mut arguments = vec![INPUT_ADDRESS, n as u64];
+                    if function.digest_len().is_none() {
+                        arguments.push(output_len as u64);
+                    }
+                    dynamic.push(NamedBenchmarkResult {
+                        name: format!("tasmlib_hashing_keccak_{}", function.name()),
+                        benchmark_result: bench(
+                            &|keccak| dedicated(function, keccak),
+                            &arguments,
+                            &input,
+                        ),
+                        case,
+                    });
+                    fixed.push(NamedBenchmarkResult {
+                        name: format!("tasmlib_hashing_keccak_{}_static_size", function.name()),
+                        benchmark_result: bench(
+                            &|keccak| dedicated_static_size(function, keccak, n, output_len),
+                            &[INPUT_ADDRESS],
+                            &input,
+                        ),
+                        case,
+                    });
                 }
-                dynamic.push(NamedBenchmarkResult {
-                    name: format!("tasmlib_hashing_keccak_{}", function.name()),
-                    benchmark_result: bench(
-                        &|keccak| dedicated(function, keccak),
-                        &arguments,
-                        &input,
-                    ),
-                    case,
-                });
-                fixed.push(NamedBenchmarkResult {
-                    name: format!("tasmlib_hashing_keccak_{}_static_size", function.name()),
-                    benchmark_result: bench(
-                        &|keccak| dedicated_static_size(function, keccak, n, output_len),
-                        &[INPUT_ADDRESS],
-                        &input,
-                    ),
-                    case,
-                });
+                write_benchmarks(dynamic);
+                write_benchmarks(fixed);
             }
-            write_benchmarks(dynamic);
-            write_benchmarks(fixed);
         }
     }
 }
