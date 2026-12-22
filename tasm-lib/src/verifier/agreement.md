@@ -215,7 +215,7 @@ this order:
 
 | Block | Tree | Leaves | Digests |
 | :--- | :--- | :--- | :--- |
-| 0 | the codeword of each obligation that is not direct, in order | the k points of L whose k-th powers are the distinct queried points of L^k, query by query, in order of first occurrence | log₂ \|L\| per leaf |
+| 0 | the codeword of each obligation that is not direct, in order | the distinct queried points of L, in order of first occurrence | log₂ \|L\| per leaf |
 | i, for i = 1, …, M + 1 | vᵢ₋₁ | the distinct folded indices of round i, in the order of their first occurrence among the sampled indices | log₂(\|Lᵢ₋₁\| / 𝗄) per leaf |
 | M + 2 | main table | the t₀ indices sampled in round 1 | t₀ · log₂ \|D\| |
 | M + 3 | auxiliary table | the same | t₀ · log₂ \|D\| |
@@ -388,7 +388,7 @@ The two verifiers absorb and squeeze in this order:
 | 8 | `sample_scalars(1)`: α | `SampleScalarOne` |
 | 9 | dequeue 4 out-of-domain rows, 2 out-of-domain quotient segments | `DequeueNextAs`, six calls |
 | 10 | `LinearCombinationWeights::sample`, which is `sample_scalars(3)`: μ, ν, γ | `SampleScalarsStaticLengthDynMalloc`, with `num_elements: 3` |
-| 10a | if c has obligations, `ObligationPlan::verify`: if one is direct, `sample_scalars(2)`; for each other one, `sample_scalars(3)`, dequeue `MerkleRoot`, `sample_scalars(s)`, dequeue `StirOutOfDomainValues`, `sample_indices(t, \|L\|/k)`, dequeue `ObligationValues` and `AuthenticationStructure`, `sample_scalars(1)`; then `sample_scalars(1)` | `ObligationRounds`: `SampleScalars`, `DequeueNextAs`, `SampleIndices`, in the same order (section [The Obligation Rounds](#the-obligation-rounds)) |
+| 10a | if c has obligations, `ObligationPlan::verify`: if one is direct, `sample_scalars(2)`; for each other one, `sample_scalars(2)`, dequeue `MerkleRoot`, `sample_scalars(s)`, dequeue `StirOutOfDomainValues`, `sample_indices(t, \|L\|)`, dequeue `ObligationValues` and `AuthenticationStructure`, `sample_scalars(1)`; then `sample_scalars(1)` | `ObligationRounds`: `SampleScalars`, `DequeueNextAs`, `SampleIndices`, in the same order (section [The Obligation Rounds](#the-obligation-rounds)) |
 | 11 | `Stir::verify`: dequeue `MerkleRoot` | `DequeueNextAs` |
 | 12 | for each full round i: `sample_scalars(1)`: zᵢ₋₁; dequeue `MerkleRoot`; `sample_scalars(sᵢ)`; dequeue `StirOutOfDomainValues`; `sample_indices`; dequeue `StirResponse`; `sample_scalars(1)`: ψᵢ | `StirVerify`, `round_loop`: `SampleScalarOne`, `DequeueNextAs`, `SampleScalars`, `DequeueNextAs`; `process_queries`: `sample_loop` or `sample_loop_out`, `dequeue_response`; `SampleScalarOne` |
 | 13 | final round: `sample_scalars(1)`: z_M; dequeue `Polynomial` | `StirVerify`, `final_round`: `SampleScalarOne`, `DequeueNextAs` |
@@ -630,7 +630,7 @@ the plan and the arrays in a page from `DynMalloc` (see item 4).
 
 **The plan.** For each obligation, both verifiers compute the same
 classification and parameters. The Rust verifier computes the numbers of
-queries and of out-of-domain points of a fold round with f64, in
+queries and of out-of-domain points of an obligation round with f64, in
 `num_in_domain_queries` and `num_ood_queries`. `ObligationRounds` reads them
 from tables. It computes the tables at compile time with
 `Stark::obligation_num_queries` and `Stark::obligation_num_ood_points`, the
@@ -639,7 +639,7 @@ argument for which they fail is stored as 2³² − 1 and rejected (711). The
 indices are:
 
 - log₂|L| − ⌈log₂ B⌉ for the number of queries;
-- (⌈log₂(B/k)⌉, log₂|D| − ⌈log₂(B/k)⌉) for the number of out-of-domain points.
+- (⌈log₂ B⌉, log₂|D| − ⌈log₂ B⌉) for the number of out-of-domain points.
 
 The verifier computes ⌈log₂ n⌉ as `log_2_floor` of 2n − 1. If b ≤ |D|, then
 ⌊log₂(|D|/b)⌋ = log₂|D| − ⌈log₂ b⌉, whether b is a power of 2 or not. This is
@@ -653,25 +653,23 @@ because 1 = Z(x)·Σᵢ wᵢ/(x − xᵢ) and Ans(x) = Z(x)·Σᵢ wᵢvᵢ/(x �
 verifiers compute the factor of the degree correction as
 (1 − (ψx)^e)/(1 − ψx), and as e if ψx = 1.
 
-**The fold.** Let q be a queried index of L^k, with root r = o·ω^q. The Rust
-verifier interpolates the k values yᵢ on the coset r·⟨ω_k⟩ and evaluates the
-interpolant at z. The tasm verifier computes
-(z^k − r^k)/(k·r^k) · Σᵢ yᵢxᵢ/(z − xᵢ). This is the same value in barycentric
-form: the zerofier of the coset is X^k − r^k, and its derivative at xᵢ is
-k·r^k/xᵢ.
+**The queries.** Let q be a queried index of L, with x = o·ω^q. Both
+verifiers authenticate the value u at leaf q and compute the obligation's
+quotient value at x from it, as in the paragraph above. This value and x form
+a pair of the word g of the round.
 
 | # | Check | Rust | tasm |
 | :--- | :--- | :--- | :--- |
-| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`, and a repeated point makes it crash in `weights`. log₂\|L\| ≥ 4 follows from 8 ≤ d ≤ \|L\|/2. |
-| O2 | Each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan_fold`: `assert` (711) |
-| O3 | The numbers of out-of-domain values, of values of a fold round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
-| O4 | The opened values are in the trees of the obligations, of the folded words and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` takes the value with two zeros as the leaf. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. |
+| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`, and a repeated point makes it crash in `weights`. The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m < d ≤ \|L\|/2 implies log₂\|L\| ≥ 2. |
+| O2 | Each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan_round`: `assert` (711) |
+| O3 | The numbers of out-of-domain values, of values of an obligation round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
+| O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` takes the value with two zeros as the leaf. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. |
 | O5 | C16 with the obligation term: f₀(x) = y(x) + Σ_b ξ^(b+1)·h_b(x) | `ObligationCheck::value` in the linear combination | `term_all` before `assert_top_two_xfes_eq` (230, 231, 232) |
 
 | # | Rust panic | tasm |
 | :--- | :--- | :--- |
-| P6 | A folded word has repeated points among its out-of-domain points and queries, in `lagrange_interpolate_zipped`. For obligations, O1 excludes this. | `weights`: a product is 0, and `x_invert` crashes. |
-| P7 | A point of a column equals the point x of D or L at which it is evaluated, in the division by Z(x). | `term_loop`: `x_invert` crashes. For obligations, O1 excludes this. For a folded word, O2 makes L^k and D disjoint, so only an out-of-domain point of the round can lie in D. |
+| P6 | The word g of a round has repeated points among its out-of-domain points and queries, in `lagrange_interpolate_zipped`. For obligations, O1 excludes this. | `weights`: a product is 0, and `x_invert` crashes. |
+| P7 | A point of a column equals the point x of D or L at which it is evaluated, in the division by Z(x). | `term_loop`: `x_invert` crashes. For obligations, O1 excludes this. For the word g of a round, O2 makes L and D disjoint, so only an out-of-domain point of the round can lie in D. |
 
 The node indices of the trees are below 2³², as `merkle_step` requires:
 |L| ≤ 2³¹ by `MAX_LOG2_DOMAIN_LENGTH`, and |D| ≤ 2³¹. The other operands of
@@ -723,12 +721,10 @@ section [Inputs](#inputs-from-nondeterminism), which satisfy the identities
 of 689 and 686 at every point. They lie in page 0 and pass 691, and their
 length is at most the bound that `DeriveStirFromStark` writes.
 
-The fold rounds of the obligations divide by z − xᵢ for the k points xᵢ of
-each queried coset, where the Rust verifier interpolates (item 7). The
-identities and the folds of STIR divide, where the Rust verifier does not, by z −
-wⱼ, by 1 − ψwⱼ, by γ − p for p ∈ Gᵢ ∪ Wᵢ ∪ G, by γ^𝗄 − x^𝗄 for the roots x of
-the leaves, and by γ. `x_invert` crashes on 0 there (item 5). Outside these
-events, V₁ halts.
+The identities and the folds of STIR divide, where the Rust verifier does
+not, by z − wⱼ, by 1 − ψwⱼ, by γ − p for p ∈ Gᵢ ∪ Wᵢ ∪ G, by γ^𝗄 − x^𝗄 for the
+roots x of the leaves, and by γ. `x_invert` crashes on 0 there (item 5).
+Outside these events, V₁ halts.
 
 Each tasm check of section [The Checks](#the-checks) tests the same equation as
 the Rust check it is listed with, so it passes when the Rust check passes. The
@@ -809,9 +805,3 @@ V₁ halts on (c, π) only if π passes these as well:
    Soundness counts such a point as bad, within ε_out. Accepted: ε_OOD is a
    soundness error of V₁, added to the bound of section
    [What It Means for This Document to Hold](#what-it-means-for-this-document-to-hold).
-7. **Completeness of the fold rounds up to bad challenges.** V₁ rejects an
-   honest proof if the folding challenge z of a fold round of an obligation
-   lies in a queried coset of L. There the Rust verifier interpolates instead
-   of dividing by z − xᵢ. This happens with probability at most k·t/|𝔼| per
-   fold round, at most 2⁻¹⁷⁹ for t ≤ 2¹⁰. Accepted, as item 5: a completeness
-   error of V₁.

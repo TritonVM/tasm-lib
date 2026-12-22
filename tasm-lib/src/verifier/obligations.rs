@@ -13,7 +13,7 @@
 //!   value at the point `x` of the current query of the main loop.
 //!
 //! Each committed word is a *column*: the codeword of a direct obligation, or
-//! the folded word `g` of a fold round. At a point `x` of `D` with opened value
+//! the word `g` of an obligation round. At a point `x` of `D` with opened value
 //! `u`, column `c` contributes
 //!
 //! ```text
@@ -171,7 +171,7 @@ impl BasicSnippet for ObligationRounds {
         let v_bump = var(1);
         let v_ncols = var(1);
         let v_ndirect = var(1);
-        let v_nfold = var(1);
+        let v_nround = var(1);
         let v_dlen = var(1);
         let v_log2d = var(1);
         let v_doff = var(1);
@@ -194,16 +194,13 @@ impl BasicSnippet for ObligationRounds {
         let v_o = var(1);
         let v_q = var(1);
         let v_b = var(1);
-        let v_fb = var(1);
         let v_nq = var(1);
         let v_nood = var(1);
-        let v_lk = var(1);
         let v_ol = var(1);
 
         // rounds
         let v_theta = var(3);
         let v_psi = var(3);
-        let v_z = var(3);
         let v_wpow = var(3);
         let v_xi = var(3);
         let v_col = var(1);
@@ -215,12 +212,9 @@ impl BasicSnippet for ObligationRounds {
         let v_nu = var(1);
         let v_vals = var(1);
         let v_omega = var(1);
-        let v_omega8 = var(1);
         let v_n = var(1);
         let v_r = var(1);
-        let v_r8 = var(1);
         let v_xi_pt = var(1);
-        let v_fsum = var(3);
         let v_gp = var(1);
         let v_s = var(1);
         let v_c = var(1);
@@ -259,8 +253,6 @@ impl BasicSnippet for ObligationRounds {
         let ldt_domain_offset = stir::param::DOMAIN_OFFSET;
         let inverse_expansion = bfe!(1_u64 << self.stark.log2_ldt_expansion_factor).inverse();
         let root_of_unity_2_32 = BFieldElement::primitive_root_of_unity(1 << 32).unwrap();
-        let folding_factor = 1_usize << self.stark.log2_stir_folding_factor;
-        assert_eq!(8, folding_factor, "the fold rounds assume k = 8");
 
         let malformed = Self::MALFORMED_OBLIGATION;
         let unsupported = Self::UNSUPPORTED_OBLIGATION;
@@ -283,7 +275,7 @@ impl BasicSnippet for ObligationRounds {
                 call {label("setup")}
                 call {label("plan")}
                 {&ld(&v_ndirect)} push 0 eq push 0 eq skiz call {label("direct")}
-                {&ld(&v_nfold)} push 0 eq push 0 eq skiz call {label("folds")}
+                {&ld(&v_nround)} push 0 eq push 0 eq skiz call {label("rounds")}
                 call {label("kappas")}
                 push 1 push {self.flag} write_mem 1 pop 1
                 return
@@ -314,7 +306,7 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_page)} addi {BUMP_OFFSET} {&st(&v_bump)}
                 push 0 {&st(&v_ncols)}
                 push 0 {&st(&v_ndirect)}
-                push 0 {&st(&v_nfold)}
+                push 0 {&st(&v_nround)}
                 {&ld(&v_fri)} addi {ldt_domain_length} read_mem 1 pop 1 {&st(&v_dlen)}
                 {&ld(&v_dlen)} log_2_floor {&st(&v_log2d)}
                 {&ld(&v_fri)} addi {ldt_domain_offset} read_mem 1 pop 1 {&st(&v_doff)}
@@ -345,12 +337,12 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_p)} {&ld(&v_se)} add addi 2 read_mem 1 pop 1 {&st(&v_log)}
                 {&ld(&v_p)} {&ld(&v_se)} add addi 3 read_mem 1 pop 1 {&st(&v_o)}
 
-                // well formed: 4 ≤ log2|L| ≤ 31, o ≠ 0, 8 ≤ d ≤ |L|/2, 1 ≤ m < d;
-                // given d ≥ 8, d ≤ |L|/2 implies log2|L| ≥ 4
+                // well formed: 1 ≤ log2|L| ≤ 31, o ≠ 0, d ≤ |L|/2, 1 ≤ m < d;
+                // 1 ≤ m < d ≤ |L|/2 implies log2|L| ≥ 2, so the first bound
+                // only keeps the exponent of |L|/2 from underflowing
                 push {MAX_LOG2_DOMAIN_LENGTH + 1} {&ld(&v_log)} lt assert error_id {malformed}
-                {&ld(&v_log)} push 3 lt assert error_id {malformed}
+                {&ld(&v_log)} push 0 lt assert error_id {malformed}
                 {&ld(&v_o)} push 0 eq push 0 eq assert error_id {malformed}
-                {&ld(&v_d)} push {folding_factor - 1} lt assert error_id {malformed}
                 {&ld(&v_d)} {&ld(&v_log)} addi -1 push 2 pow lt push 0 eq assert error_id {malformed}
                 {&ld(&v_m)} push 0 eq push 0 eq assert error_id {malformed}
                 {&ld(&v_d)} {&ld(&v_m)} lt assert error_id {malformed}
@@ -368,7 +360,7 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_q)} {&ld(&v_dy)} lt push 0 eq mul
                 push 1 swap 1
                 skiz call {label("plan_direct")}
-                skiz call {label("plan_fold")}
+                skiz call {label("plan_round")}
 
                 // the entry
                 {&ld(&v_p)} {&ld(&v_entry)} addi {plan::POINTER} write_mem 1 pop 1
@@ -394,22 +386,21 @@ impl BasicSnippet for ObligationRounds {
                 push 0
                 return
 
-            {label("plan_fold")}:
-                // B: d - m rounded up to a multiple of k
-                {&ld(&v_q)} addi {folding_factor - 1} push {u32::MAX - (folding_factor as u32 - 1)} and {&st(&v_b)}
+            {label("plan_round")}:
+                // B = d - m
+                {&ld(&v_q)} {&st(&v_b)}
 
-                // L^k and D are disjoint: (o^k/o_D)^(2^max(log2|L| - 3, log2|D|)) ≠ 1
-                {&ld(&v_log)} addi -3 {&ld(&v_log2d)} lt
-                {&ld(&v_log)} addi -3 {&ld(&v_log2d)} push -1 mul add mul
+                // L and D are disjoint: (o/o_D)^(2^max(log2|L|, log2|D|)) ≠ 1
+                {&ld(&v_log)} {&ld(&v_log2d)} lt
+                {&ld(&v_log)} {&ld(&v_log2d)} push -1 mul add mul
                 {&ld(&v_log2d)} add
                 addi -1 push 2 pow
-                push {folding_factor} {&ld(&v_o)} pow {&ld(&v_doff)} invert mul
+                {&ld(&v_o)} {&ld(&v_doff)} invert mul
                 pow dup 0 mul
                 push 1 eq push 0 eq assert error_id {unsupported}
 
-                // B/k ≤ d_y
-                {&ld(&v_b)} push {bfe!(folding_factor as u64).inverse()} mul {&st(&v_fb)}
-                {&ld(&v_fb)} {&ld(&v_dy)} lt push 0 eq assert error_id {unsupported}
+                // B ≤ d_y
+                {&ld(&v_b)} {&ld(&v_dy)} lt push 0 eq assert error_id {unsupported}
 
                 // the numbers of queries and of out-of-domain points
                 push {t_queries.write_address()}
@@ -417,18 +408,18 @@ impl BasicSnippet for ObligationRounds {
                 add read_mem 1 pop 1 {&st(&v_nq)}
                 {&ld(&v_nq)} push {UNSUPPORTED} eq push 0 eq assert error_id {unsupported}
                 push {t_ood.write_address()}
-                {&ld(&v_fb)} push 2 mul addi -1 log_2_floor
+                {&ld(&v_b)} push 2 mul addi -1 log_2_floor
                 dup 0 push {TABLE_WIDTH} mul
                 {&ld(&v_log2d)} pick 2 push -1 mul add
                 add add read_mem 1 pop 1 {&st(&v_nood)}
                 {&ld(&v_nood)} push {UNSUPPORTED} eq push 0 eq assert error_id {unsupported}
 
-                // the queries fit into L^k, and the points into B/k
-                {&ld(&v_nq)} {&ld(&v_log)} addi -3 push 2 pow lt push 0 eq assert error_id {unsupported}
-                {&ld(&v_fb)} {&ld(&v_nq)} {&ld(&v_nood)} add lt assert error_id {unsupported}
+                // the queries fit into L, and the points into B
+                {&ld(&v_nq)} {&ld(&v_log)} push 2 pow lt push 0 eq assert error_id {unsupported}
+                {&ld(&v_b)} {&ld(&v_nq)} {&ld(&v_nood)} add lt assert error_id {unsupported}
 
                 push 1 {&ld(&v_entry)} addi {plan::KIND} write_mem 1 pop 1
-                {&ld(&v_nfold)} addi 1 {&st(&v_nfold)}
+                {&ld(&v_nround)} addi 1 {&st(&v_nround)}
                 return
         );
 
@@ -491,78 +482,49 @@ impl BasicSnippet for ObligationRounds {
                 return
         );
 
-        // Per point x_i = r·ω_k^i of the coset of a query: authenticate the
-        // value, and add y_i·x_i/(z - x_i) to the sum.
-        let coset_points = (0..folding_factor)
-            .flat_map(|i| {
-                triton_asm!(
-                    // the Merkle path of leaf q + i·|L^k|
-                    push 1 {&ld(&v_log)} addi -1 push 2 pow push 2 mul
-                    {&ld(&v_u)} {&ld(&v_n)} add addi 1 read_mem 1 pop 1 add
-                    {&ld(&v_lk)} push {i} mul add
-                    {&ld(&v_vals)} {&ld(&v_n)} push {3 * folding_factor} mul add addi {1 + 3 * i}
-                    call {label("verify_leaf")}
-
-                    // y_i·x_i/(z - x_i)
-                    push {scratch_col.write_address()} {&ld(&v_xi_pt)}
-                    {&ld(&v_vals)} {&ld(&v_n)} push {3 * folding_factor} mul add addi {1 + 3 * i}
-                    {&read_xfe}
-                    call {label("term")}
-                    {&ld(&v_xi_pt)} xb_mul
-                    {&ld(&v_z)} {&ld(&v_xi_pt)} push -1 mul add
-                    x_invert xx_mul
-                    {&ld(&v_fsum)} xx_add {&st(&v_fsum)}
-                    {&ld(&v_xi_pt)} {&ld(&v_omega8)} mul {&st(&v_xi_pt)}
-                )
-            })
-            .collect::<Vec<_>>();
-
-        // Pass 3: one fold round per obligation that is not direct.
-        let folds = triton_asm!(
-            {label("folds")}:
+        // Pass 3: one obligation round per obligation that is not direct.
+        let rounds = triton_asm!(
+            {label("rounds")}:
                 push 0 {&st(&v_j)}
-                call {label("fold_loop")}
+                call {label("round_loop")}
                 return
 
-            {label("fold_loop")}:
+            {label("round_loop")}:
                 {&ld(&v_j)} {&ld(&v_nobl)} eq skiz return
                 {&ld(&v_page)} addi {PLAN_OFFSET} {&ld(&v_j)} push {plan::SIZE} mul add {&st(&v_entry)}
                 {&ld(&v_entry)} addi {plan::KIND} read_mem 1 pop 1
-                skiz call {label("fold_round")}
+                skiz call {label("round")}
                 {&ld(&v_j)} addi 1 {&st(&v_j)}
                 recurse
 
-            {label("fold_round")}:
+            {label("round")}:
                 {&load_obligation}
-                {&ld(&v_q)} addi {folding_factor - 1} push {u32::MAX - (folding_factor as u32 - 1)} and {&st(&v_b)}
-                {&ld(&v_b)} push {bfe!(folding_factor as u64).inverse()} mul {&st(&v_fb)}
+                {&ld(&v_q)} {&st(&v_b)}
                 push {t_queries.write_address()}
                 {&ld(&v_log)} {&ld(&v_b)} push 2 mul addi -1 log_2_floor push -1 mul add
                 add read_mem 1 pop 1 {&st(&v_nq)}
                 push {t_ood.write_address()}
-                {&ld(&v_fb)} push 2 mul addi -1 log_2_floor
+                {&ld(&v_b)} push 2 mul addi -1 log_2_floor
                 dup 0 push {TABLE_WIDTH} mul
                 {&ld(&v_log2d)} pick 2 push -1 mul add
                 add add read_mem 1 pop 1 {&st(&v_nood)}
-                {&ld(&v_log)} addi -3 push 2 pow {&st(&v_lk)}
 
-                // θ, ψ, z; the root of g; the out-of-domain points and values
-                push 3 call {sample_scalars}
+                // θ, ψ; the root of g; the out-of-domain points and values
+                push 2 call {sample_scalars}
                 dup 0 addi 1 {&read_xfe} {&st(&v_theta)}
-                dup 0 addi 4 {&read_xfe} {&st(&v_psi)}
-                addi 7 {&read_xfe} {&st(&v_z)}
+                addi 4 {&read_xfe} {&st(&v_psi)}
                 {&ld(&v_piter)} call {next_as_merkle_root} {&st(&v_groot)}
                 {&ld(&v_nood)} call {sample_scalars} {&st(&v_oodp)}
                 {&ld(&v_piter)} call {next_as_ood_values} {&st(&v_oodv)}
                 {&ld(&v_oodv)} read_mem 1 pop 1 {&ld(&v_nood)} eq assert error_id {wrong_number}
 
                 // the distinct queries, in order of first occurrence
-                {&ld(&v_nq)} {&ld(&v_lk)} call {sample_indices} {&st(&v_idx)}
+                {&ld(&v_nq)} {&ld(&v_log)} push 2 pow call {sample_indices} {&st(&v_idx)}
                 call {label("dedup")}
 
-                // the member's values at the cosets of the queries
+                // the member's values at the queries
                 {&ld(&v_piter)} call {next_as_values} {&st(&v_vals)}
-                {&ld(&v_vals)} read_mem 1 pop 1 {&ld(&v_nu)} push {folding_factor} mul eq
+                {&ld(&v_vals)} read_mem 1 pop 1 {&ld(&v_nu)} eq
                 assert error_id {wrong_number}
                 {&ld(&v_piter)} call {next_as_auth} pop 1
 
@@ -570,7 +532,7 @@ impl BasicSnippet for ObligationRounds {
                 push {scratch_col.write_address()} {&st(&v_col)}
                 {&ld(&v_theta)}
                 {&ld(&v_psi)}
-                {&ld(&v_b)} {&ld(&v_q)} push -1 mul add addi 1
+                push 1
                 {&fill_obligation_column}
 
                 push 1 call {sample_scalars} addi 1 {&read_xfe} {&st(&v_psi)}
@@ -583,7 +545,6 @@ impl BasicSnippet for ObligationRounds {
                 call {label("ood_pairs_loop")}
 
                 push 32 {&ld(&v_log)} push -1 mul add push 2 pow push {root_of_unity_2_32} pow {&st(&v_omega)}
-                {&ld(&v_lk)} {&ld(&v_omega)} pow {&st(&v_omega8)}
                 {&ld(&v_p)} {&ld(&v_se)} add addi 4 {&st(&v_mroot)}
                 push 0 {&st(&v_n)}
                 call {label("query_loop")}
@@ -592,7 +553,7 @@ impl BasicSnippet for ObligationRounds {
                 {&new_column}
                 push 0 push 0 push 1 {&col_field(col::KAPPA)} {&write_xfe}
                 {&ld(&v_psi)} {&col_field(col::PSI)} {&write_xfe}
-                {&ld(&v_dy)} {&ld(&v_fb)} push -1 mul add {&ld(&v_s)} add addi 1
+                {&ld(&v_dy)} {&ld(&v_b)} push -1 mul add {&ld(&v_s)} add addi 1
                 {&col_field(col::EXP)} write_mem 1 pop 1
                 {&ld(&v_s)} {&col_field(col::M)} write_mem 1 pop 1
                 {&ld(&v_gp)} {&col_field(col::PAIRS)} write_mem 1 pop 1
@@ -611,24 +572,21 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_n)} addi 1 {&st(&v_n)}
                 recurse
 
-            // Per distinct query: authenticate the k values, then fold them.
+            // Per distinct query q: authenticate the value, and add the pair
+            // (x, f(x)) with x = o·ω^q.
             {label("query_loop")}:
                 {&ld(&v_n)} {&ld(&v_nu)} eq skiz return
-                {&ld(&v_u)} {&ld(&v_n)} add addi 1 read_mem 1 pop 1
-                {&ld(&v_omega)} pow {&ld(&v_o)} mul {&st(&v_r)}
-                push {folding_factor} {&ld(&v_r)} pow {&st(&v_r8)}
-                {&ld(&v_r)} {&st(&v_xi_pt)}
-                push 0 push 0 push 0 {&st(&v_fsum)}
-                {&coset_points}
+                {&ld(&v_u)} {&ld(&v_n)} add addi 1 read_mem 1 pop 1 {&st(&v_r)}
+                push 1 {&ld(&v_log)} push 2 pow {&ld(&v_r)} add
+                {&ld(&v_vals)} {&ld(&v_n)} push 3 mul add addi 1
+                call {label("verify_leaf")}
 
-                // the pair (r^k, (z^k - r^k)/(k·r^k)·Σ_i y_i·x_i/(z - x_i))
-                {&ld(&v_fsum)}
-                {&ld(&v_z)} dup 2 dup 2 dup 2 xx_mul dup 2 dup 2 dup 2 xx_mul dup 2 dup 2 dup 2 xx_mul
-                {&ld(&v_r8)} push -1 mul add
-                {&ld(&v_r8)} push {folding_factor} mul invert xb_mul
-                xx_mul
+                {&ld(&v_r)} {&ld(&v_omega)} pow {&ld(&v_o)} mul {&st(&v_xi_pt)}
+                push {scratch_col.write_address()} {&ld(&v_xi_pt)}
+                {&ld(&v_vals)} {&ld(&v_n)} push 3 mul add addi 1 {&read_xfe}
+                call {label("term")}
                 {&ld(&v_gp)} {&ld(&v_nood)} {&ld(&v_n)} add push 6 mul add {&write_xfe}
-                push 0 push 0 {&ld(&v_r8)}
+                push 0 push 0 {&ld(&v_xi_pt)}
                 {&ld(&v_gp)} {&ld(&v_nood)} {&ld(&v_n)} add push 6 mul add addi 3 {&write_xfe}
                 {&ld(&v_n)} addi 1 {&st(&v_n)}
                 recurse
@@ -689,7 +647,7 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_ndirect)} {&ld(&v_c)} lt
                 push 1 swap 1
                 skiz call {label("kappa_direct")}
-                skiz call {label("kappa_fold")}
+                skiz call {label("kappa_round")}
                 {&ld(&v_c)} addi 1 {&st(&v_c)}
                 recurse
 
@@ -700,7 +658,7 @@ impl BasicSnippet for ObligationRounds {
                 push 0
                 return
 
-            {label("kappa_fold")}:
+            {label("kappa_round")}:
                 {&ld(&v_wpow)} {&col_field(col::KAPPA)} {&write_xfe}
                 call {label("kappas_next")}
                 return
@@ -846,7 +804,7 @@ impl BasicSnippet for ObligationRounds {
             setup,
             plan_code,
             direct,
-            folds,
+            rounds,
             kappas,
             openings,
             subroutines,

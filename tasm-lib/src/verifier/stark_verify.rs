@@ -238,9 +238,9 @@ impl StarkVerify {
                 .flat_map(|opening| opening.into_authentication_paths().unwrap())
                 .collect::<Vec<_>>()
         };
-        let fold_paths = obligation_check
+        let round_paths = obligation_check
             .as_ref()
-            .map_or(vec![], |check| paths(check.fold_openings().to_vec()));
+            .map_or(vec![], |check| paths(check.round_openings().to_vec()));
 
         // STIR digests
         let (stir_digests, stir_hints, postscript) =
@@ -317,7 +317,7 @@ impl StarkVerify {
         .concat();
 
         (
-            [fold_paths.concat(), stir_digests, stark_digests].concat(),
+            [round_paths.concat(), stir_digests, stark_digests].concat(),
             stir_hints,
             proof_stream.sponge,
         )
@@ -1763,8 +1763,8 @@ pub mod tests {
         // depend on the values
         let mut witnesses = vec![
             witness(bfe!(1), 0, 0, 2),
-            witness(bfe!(1), 14, 1 << 13, 4),
-            witness(bfe!(1), 14, 3000, 1),
+            witness(bfe!(1), 12, 1 << 9, 4),
+            witness(bfe!(1), 12, 300, 1),
         ];
         let dummies = witnesses
             .iter()
@@ -1785,7 +1785,7 @@ pub mod tests {
         let ldt_degree_bound = stark.ldt_degree_bound(&*ldt);
         witnesses[0] = witness(domain.offset(), domain.len().ilog2(), ldt_degree_bound, 2);
 
-        let degree_bounds = [ldt_degree_bound, 1 << 13, 3000];
+        let degree_bounds = [ldt_degree_bound, 1 << 9, 300];
         let obligations = witnesses
             .iter()
             .zip(degree_bounds)
@@ -1799,13 +1799,13 @@ pub mod tests {
     }
 
     #[macro_rules_attr::apply(test)]
-    fn verify_proof_with_direct_and_folded_obligations() {
+    fn verify_proof_with_obligations_with_and_without_a_round() {
         let stark = Stark::default();
         let (claim, proof) = proof_with_obligations(stark);
         stark.verify(&claim, &proof).unwrap();
         run_tasm_verifier(stark, &claim, &claim, &proof).unwrap();
 
-        // a wrong value of a direct and of a folded obligation
+        // a wrong value of an obligation without and of one with a round
         for (j, i) in [(0, 1), (1, 3)] {
             let mut wrong_claim = claim.clone();
             wrong_claim.obligations[j].evaluations[i].1 += xfe!(1);
