@@ -407,9 +407,9 @@ impl BasicSnippet for ObligationRounds {
                 pow dup 0 mul
                 push 1 eq push 0 eq assert error_id {unsupported}
 
-                // B/k ≤ |D|
+                // B/k ≤ d_y
                 {&ld(&v_b)} push {bfe!(folding_factor as u64).inverse()} mul {&st(&v_fb)}
-                {&ld(&v_fb)} {&ld(&v_dlen)} lt push 0 eq assert error_id {unsupported}
+                {&ld(&v_fb)} {&ld(&v_dy)} lt push 0 eq assert error_id {unsupported}
 
                 // the numbers of queries and of out-of-domain points
                 push {t_queries.write_address()}
@@ -423,12 +423,9 @@ impl BasicSnippet for ObligationRounds {
                 add add read_mem 1 pop 1 {&st(&v_nood)}
                 {&ld(&v_nood)} push {UNSUPPORTED} eq push 0 eq assert error_id {unsupported}
 
-                // the queries fit into L^k, the points into B/k, and the
-                // quotient's degree bound under d_y, for at least s + 1 points
+                // the queries fit into L^k, and the points into B/k
                 {&ld(&v_nq)} {&ld(&v_log)} addi -3 push 2 pow lt push 0 eq assert error_id {unsupported}
                 {&ld(&v_fb)} {&ld(&v_nq)} {&ld(&v_nood)} add lt assert error_id {unsupported}
-                {&ld(&v_fb)} {&ld(&v_nood)} addi 1 push -1 mul add
-                {&ld(&v_dy)} lt push 0 eq assert error_id {unsupported}
 
                 push 1 {&ld(&v_entry)} addi {plan::KIND} write_mem 1 pop 1
                 {&ld(&v_nfold)} addi 1 {&st(&v_nfold)}
