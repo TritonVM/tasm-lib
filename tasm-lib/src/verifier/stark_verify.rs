@@ -29,6 +29,7 @@ use crate::verifier::claim::shared::claim_type;
 use crate::verifier::master_table::divide_out_zerofiers::DivideOutZerofiers;
 use crate::verifier::master_table::verify_table_rows::ColumnType;
 use crate::verifier::master_table::verify_table_rows::VerifyTableRows;
+use crate::verifier::obligations::ObligationRounds;
 use crate::verifier::out_of_domain_points::OodPoint;
 use crate::verifier::out_of_domain_points::OutOfDomainPoints;
 use crate::verifier::stir;
@@ -225,8 +226,23 @@ impl StarkVerify {
         // `beqd_weights`
         proof_stream.sample_scalars(3);
 
-        // STIR digests
+        // obligations: the paths of the fold rounds
         let stir = stir::stir_for(&self.stark, log2_padded_height);
+        let obligation_check = self
+            .stark
+            .verify_obligation_rounds(&claim.obligations, &mut proof_stream, &stir)
+            .unwrap();
+        let paths = |openings: Vec<MerkleTreeInclusionProof>| {
+            openings
+                .into_iter()
+                .flat_map(|opening| opening.into_authentication_paths().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let fold_paths = obligation_check
+            .as_ref()
+            .map_or(vec![], |check| paths(check.fold_openings().to_vec()));
+
+        // STIR digests
         let (stir_digests, stir_hints, postscript) =
             stir::extract_nondeterminism(&stir, &mut proof_stream);
         let indices = postscript.first_round_indices().to_vec();
@@ -280,22 +296,28 @@ impl StarkVerify {
             .try_into_authentication_structure()
             .unwrap();
         let quot_tree_auth_paths = extract_paths(
-            indices,
+            indices.clone(),
             quot_table_rows,
             tree_height,
             quot_authentication_structure,
         );
 
+        // obligations: the paths of the openings of the committed words
+        let opening_paths = obligation_check.map_or(vec![], |check| {
+            paths(check.read_openings(&mut proof_stream, &indices).unwrap().1)
+        });
+
         let stark_digests = [
             main_tree_auth_paths,
             aux_tree_auth_paths,
             quot_tree_auth_paths,
+            opening_paths,
         ]
         .concat()
         .concat();
 
         (
-            [stir_digests, stark_digests].concat(),
+            [fold_paths.concat(), stir_digests, stark_digests].concat(),
             stir_hints,
             proof_stream.sponge,
         )
@@ -329,6 +351,16 @@ impl BasicSnippet for StarkVerify {
 
         let proof_to_vm_proof_iter = library.import(Box::new(New));
         let drop_vm_proof_iter = library.import(Box::new(Drop));
+
+        let obligation_flag = library.kmalloc(1).write_address();
+        let obligations = ObligationRounds {
+            stark: self.stark,
+            flag: obligation_flag,
+        };
+        let obligation_rounds = library.import(Box::new(obligations));
+        let store_claim_for_obligations = obligations.store_claim_label();
+        let obligation_openings = obligations.openings_label();
+        let obligation_term = obligations.term_label();
 
         let ood_curr_row_main_and_aux_value_pointer_alloc =
             library.kmalloc(EXTENSION_DEGREE.try_into().unwrap());
@@ -749,6 +781,10 @@ impl BasicSnippet for StarkVerify {
 
             xx_add
             hint deep_value: XFieldElement = stack[0..3]
+
+            // add the words of the obligations, if there are any
+            push {obligation_flag} read_mem 1 pop 1
+            skiz call {obligation_term}
             // _ fri_gen domain_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [dv2 + dv3 + dv0 + dv1]
             // _ fri_gen domain_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem_prev *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [deep_value]
 
@@ -785,6 +821,9 @@ impl BasicSnippet for StarkVerify {
 
                 call {proof_to_vm_proof_iter}
                 hint proof_iter = stack[0]
+
+                dup 1
+                call {store_claim_for_obligations}
 
                 // _ *clm *proof_iter
 
@@ -1001,6 +1040,13 @@ impl BasicSnippet for StarkVerify {
                 // _ *beqd_ws *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *b_mr
 
 
+                /* Obligations */
+                dup 9
+                dup 8
+                call {obligation_rounds}
+                // _ *beqd_ws *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *b_mr
+
+
                 /* FRI */
                 // We need the `fri` data structure for field values later, so we preserve its pointer on the stack
                 dup 9
@@ -1167,6 +1213,11 @@ impl BasicSnippet for StarkVerify {
                 dup 0
                 call {next_as_authentication_path}
                 pop 1
+
+                /* Openings of the obligations' words */
+                dup 0
+                dup 3
+                call {obligation_openings}
 
                 call {drop_vm_proof_iter}
                 // _ num_colli *beqd_ws *oodpnts *fri *btrows *odd_brow_next *etrows *ood_erow_nxt *ood_brow_curr *ood_erow_curr *fri_revealed *qseg_elems
@@ -1355,6 +1406,8 @@ pub mod tests {
     use std::collections::HashMap;
 
     use num_traits::ConstZero;
+    use triton_vm::obligation::Obligation;
+    use triton_vm::obligation::ObligationWitness;
     use triton_vm::proof_item::ProofItem;
 
     use super::*;
@@ -1659,6 +1712,108 @@ pub mod tests {
         }
     }
 
+    /// Run the tasm verifier on `(claim, proof)`, with the nondeterminism that
+    /// [`StarkVerify::update_nondeterminism`] supplies for `(honest_claim,
+    /// proof)`.
+    fn run_tasm_verifier(
+        stark: Stark,
+        claim: &Claim,
+        honest_claim: &Claim,
+        proof: &Proof,
+    ) -> Result<VMState, RustShadowError> {
+        let snippet = StarkVerify::new_with_static_layout(stark);
+        let mut non_determinism = NonDeterminism::default();
+        snippet.update_nondeterminism(&mut non_determinism, proof, honest_claim);
+        let proof_hints_pointer =
+            write_proof_and_hints(&snippet, &mut non_determinism.ram, proof, honest_claim);
+        let (claim_pointer, claim_size) =
+            insert_claim_into_static_memory(&mut non_determinism.ram, claim);
+        let mut stack = [
+            snippet.init_stack_for_isolated_run(),
+            vec![claim_pointer, bfe!(0), proof_hints_pointer],
+        ]
+        .concat();
+        let code = snippet.link_for_isolated_run_populated_static_memory(claim_size);
+        execute_test(
+            &code,
+            &mut stack,
+            snippet.stack_diff(),
+            vec![],
+            non_determinism,
+            None,
+        )
+    }
+
+    /// A proof of a program that writes one direct obligation and two
+    /// obligations on a subgroup of length 2^14, which get fold rounds.
+    fn proof_with_obligations(stark: Stark) -> (Claim, Proof) {
+        let mut rng = StdRng::seed_from_u64(0x0b1);
+        let mut witness = |offset, log2_len, degree_bound: usize, num_points| ObligationWitness {
+            coefficients: (0..degree_bound).map(|_| rng.random()).collect(),
+            domain_offset: offset,
+            log2_domain_length: log2_len,
+            points: (0..num_points).map(|_| rng.random()).collect(),
+        };
+        let copy_input = |len| {
+            let code = "read_io 1 write_pcs 1 ".repeat(len) + "halt";
+            Program::from_code(&code).unwrap()
+        };
+
+        // the shape of the stream, and with it the padded height, does not
+        // depend on the values
+        let mut witnesses = vec![
+            witness(bfe!(1), 0, 0, 2),
+            witness(bfe!(1), 14, 1 << 13, 4),
+            witness(bfe!(1), 14, 3000, 1),
+        ];
+        let dummies = witnesses
+            .iter()
+            .map(|w| Obligation {
+                root: Digest::default(),
+                domain_offset: w.domain_offset,
+                log2_domain_length: w.log2_domain_length,
+                degree_bound: 0,
+                evaluations: w.points.iter().map(|&x| (x, x)).collect(),
+            })
+            .collect_vec();
+        let stream_len = Obligation::stream(&dummies).len();
+        let program = copy_input(stream_len);
+        let input = PublicInput::new(vec![bfe!(0); stream_len]);
+        let (aet, _) = VM::trace_execution(program.clone(), input, [].into()).unwrap();
+        let ldt = stark.ldt(aet.padded_height()).unwrap();
+        let domain = ldt.initial_domain();
+        let ldt_degree_bound = stark.ldt_degree_bound(&*ldt);
+        witnesses[0] = witness(domain.offset(), domain.len().ilog2(), ldt_degree_bound, 2);
+
+        let degree_bounds = [ldt_degree_bound, 1 << 13, 3000];
+        let obligations = witnesses
+            .iter()
+            .zip(degree_bounds)
+            .map(|(w, d)| w.obligation(d as u32).unwrap())
+            .collect_vec();
+        let input = PublicInput::new(Obligation::stream(&obligations));
+        let non_determinism = NonDeterminism::default().with_obligations(witnesses);
+        let (_, claim, proof) = triton_vm::prove_program(program, input, non_determinism).unwrap();
+        assert_eq!(obligations, claim.obligations);
+        (claim, proof)
+    }
+
+    #[macro_rules_attr::apply(test)]
+    fn verify_proof_with_direct_and_folded_obligations() {
+        let stark = Stark::default();
+        let (claim, proof) = proof_with_obligations(stark);
+        stark.verify(&claim, &proof).unwrap();
+        run_tasm_verifier(stark, &claim, &claim, &proof).unwrap();
+
+        // a wrong value of a direct and of a folded obligation
+        for (j, i) in [(0, 1), (1, 3)] {
+            let mut wrong_claim = claim.clone();
+            wrong_claim.obligations[j].evaluations[i].1 += xfe!(1);
+            assert!(stark.verify(&wrong_claim, &proof).is_err());
+            assert!(run_tasm_verifier(stark, &wrong_claim, &claim, &proof).is_err());
+        }
+    }
+
     #[macro_rules_attr::apply(test)]
     fn verify_shortest_possible_execution() {
         let stark = Stark::default().with_ldt_choice(LdtChoice::Stir);
@@ -1764,7 +1919,10 @@ pub mod tests {
         let claim = Claim::about_program(&inner_program).with_input(inner_input.clone());
         let (aet, inner_output) =
             VM::trace_execution(inner_program, inner_input.into(), inner_nondeterminism).unwrap();
-        let claim = claim.with_output(inner_output);
+        let obligations = Obligation::decode_stream(&aet.obligation_stream).unwrap();
+        let claim = claim
+            .with_output(inner_output)
+            .with_obligations(obligations);
 
         triton_vm::profiler::start("inner program");
         let seed = [

@@ -2,22 +2,22 @@
   {
     "name": "tasmlib_verifier_master_table_air_constraint_evaluation",
     "benchmark_result": {
-      "clock_cycle_count": 35443,
-      "hash_table_height": 37908,
+      "clock_cycle_count": 36178,
+      "hash_table_height": 38688,
       "u32_table_height": 0,
-      "op_stack_table_height": 65395,
-      "ram_table_height": 26091
+      "op_stack_table_height": 66825,
+      "ram_table_height": 26643
     },
     "case": "CommonCase"
   },
   {
     "name": "tasmlib_verifier_master_table_air_constraint_evaluation",
     "benchmark_result": {
-      "clock_cycle_count": 35443,
-      "hash_table_height": 37908,
+      "clock_cycle_count": 36178,
+      "hash_table_height": 38688,
       "u32_table_height": 0,
-      "op_stack_table_height": 65395,
-      "ram_table_height": 26091
+      "op_stack_table_height": 66825,
+      "ram_table_height": 26643
     },
     "case": "WorstCase"
   }

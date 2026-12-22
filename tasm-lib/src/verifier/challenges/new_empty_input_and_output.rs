@@ -248,7 +248,7 @@ mod benches {
     fn benchmark() {
         const NUM_OF_CLAIM_DERIVED_CHALLENGES: usize = ChallengeId::NUM_DERIVED_CHALLENGES;
         ShadowedProcedure::new(NewEmptyInputAndOutput {
-            num_of_claim_derived_challenges: 4,
+            num_of_claim_derived_challenges: NUM_OF_CLAIM_DERIVED_CHALLENGES,
             num_of_fiat_shamir_challenges: Challenges::COUNT - NUM_OF_CLAIM_DERIVED_CHALLENGES,
             challenges_pointer: shared::conventional_challenges_pointer(),
         })
