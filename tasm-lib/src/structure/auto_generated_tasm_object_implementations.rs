@@ -67,7 +67,9 @@ derive_tasm_object_for!(
         domain_offset: BFieldElement,
         log2_domain_length: u32,
         degree_bound: u32,
-        evaluations: Vec<(XFieldElement, XFieldElement)>,
+        width: u32,
+        points: Vec<XFieldElement>,
+        values: Vec<XFieldElement>,
     }
 );
 

@@ -30,13 +30,9 @@ pub(crate) fn obligation_type() -> StructType {
             ("domain_offset".to_owned(), DataType::Bfe),
             ("log2_domain_length".to_owned(), DataType::U32),
             ("degree_bound".to_owned(), DataType::U32),
-            (
-                "evaluations".to_owned(),
-                DataType::List(Box::new(DataType::Tuple(vec![
-                    DataType::Xfe,
-                    DataType::Xfe,
-                ]))),
-            ),
+            ("width".to_owned(), DataType::U32),
+            ("points".to_owned(), DataType::List(Box::new(DataType::Xfe))),
+            ("values".to_owned(), DataType::List(Box::new(DataType::Xfe))),
         ],
     }
 }

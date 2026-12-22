@@ -7,23 +7,30 @@
 //! - [`ObligationRounds::store_claim_label`] remembers the claim;
 //! - the entrypoint runs the obligation rounds, right before the low-degree
 //!   test;
-//! - [`ObligationRounds::openings_label`] reads and authenticates the openings
-//!   of the committed words, right after those of the quotient segments;
+//! - [`ObligationRounds::openings_label`] authenticates the leaves that the
+//!   rounds read, and reads and authenticates the openings of the committed
+//!   words, right after those of the quotient segments;
 //! - [`ObligationRounds::term_label`] adds `Σ_b ξ^(b+1)·h_b(x)` to the DEEP
 //!   value at the point `x` of the current query of the main loop.
 //!
-//! Each committed word is a *column*: the codeword of a direct obligation, or
-//! the word `g` of an obligation round. At a point `x` of `D` with opened value
-//! `u`, column `c` contributes
+//! Each committed word is a *column*: the codewords of a direct obligation,
+//! or the word `g` of an obligation round. At a point `x` of `D` with opened
+//! row `(u_0, …, u_{c-1})`, column `c` contributes
 //!
 //! ```text
-//! κ_c · G(ψ_c·x, e_c) · Σ_i w_i·(u - v_i)/(x - x_i)
+//! κ_c · G(ψ_c·x, e_c) · Σ_i w_i·(U - V_i)/(x - x_i)
 //! ```
 //!
-//! with `(x_i, v_i)` its evaluations, `w_i = 1/∏_{l≠i}(x_i - x_l)` their
-//! barycentric weights, and `G(t, e) = Σ_{n<e} t^n` the factor of the degree
-//! correction. The sum is `(u - Ans(x))/Z(x)`, the quotient of the Rust
-//! verifier, in barycentric form.
+//! with `U = Σ_l τ_c^l·u_l` and `V_i = Σ_l τ_c^l·v_{i,l}` for the points `x_i`
+//! and values `v_{i,l}`, `w_i = 1/∏_{k≠i}(x_i - x_k)` the barycentric weights,
+//! and `G(t, e) = Σ_{n<e} t^n` the factor of the degree correction. The sum is
+//! `Σ_l τ_c^l·(u_l - Ans_l(x))/Z(x)`, the quotient of the Rust verifier, in
+//! barycentric form.
+//!
+//! A leaf is the hash of a row, and hashing overwrites the sponge. So the
+//! rounds only record the leaves of the obligations' trees that they read, and
+//! [`ObligationRounds::openings_label`] authenticates them, after the last
+//! challenge.
 
 use triton_vm::obligation::MAX_LOG2_DOMAIN_LENGTH;
 use triton_vm::prelude::*;
@@ -32,6 +39,7 @@ use twenty_first::math::traits::PrimitiveRootOfUnity;
 use twenty_first::math::x_field_element::EXTENSION_DEGREE;
 
 use crate::arithmetic::xfe::mod_pow_u32::XfeModPowU32;
+use crate::hashing::algebraic_hasher::hash_varlen::HashVarlen;
 use crate::hashing::algebraic_hasher::sample_indices::SampleIndices;
 use crate::hashing::algebraic_hasher::sample_scalars::SampleScalars;
 use crate::library::StaticAllocation;
@@ -50,13 +58,19 @@ mod col {
     pub const WEIGHTS: usize = 9;
     pub const ROOT: usize = 10;
     pub const OPENED: usize = 15;
-    pub const SIZE: usize = 16;
+    pub const WIDTH: usize = 16;
+    pub const TAU: usize = 17;
+    pub const SIZE: usize = 20;
 }
 
 /// The fields of the plan entry of an obligation, by offset.
 mod plan {
     pub const KIND: usize = 0;
     pub const POINTER: usize = 1;
+    /// For an obligation with a round: the list of its distinct queries, and
+    /// the values the round read at them.
+    pub const QUERIES: usize = 2;
+    pub const VALUES: usize = 3;
     pub const SIZE: usize = 16;
 }
 
@@ -153,6 +167,7 @@ impl BasicSnippet for ObligationRounds {
         let dyn_malloc = library.import(Box::new(DynMalloc));
         let sample_scalars = library.import(Box::new(SampleScalars));
         let sample_indices = library.import(Box::new(SampleIndices));
+        let hash_varlen = library.import(Box::new(HashVarlen));
         let xfe_pow = library.import(Box::new(XfeModPowU32));
         let next_as = |library: &mut Library, proof_item| {
             library.import(Box::new(DequeueNextAs { proof_item }))
@@ -187,7 +202,10 @@ impl BasicSnippet for ObligationRounds {
         let v_e = var(1);
         let v_entry = var(1);
         let v_p = var(1);
-        let v_se = var(1);
+        let v_pp = var(1);
+        let v_f = var(1);
+        let v_nv = var(1);
+        let v_width = var(1);
         let v_m = var(1);
         let v_d = var(1);
         let v_log = var(1);
@@ -238,6 +256,11 @@ impl BasicSnippet for ObligationRounds {
         let v_t = var(1);
         let v_ovals = var(1);
         let v_mx = var(1);
+        let v_ctau = var(3);
+        let v_tau = var(3);
+        let v_pi = var(1);
+        let v_pairs = var(1);
+        let v_owidth = var(1);
 
         let ld = |a: &StaticAllocation| triton_asm!(push {a.read_address()} read_mem {a.num_words()} pop 1);
         let st = |a: &StaticAllocation| triton_asm!(push {a.write_address()} write_mem {a.num_words()} pop 1);
@@ -287,6 +310,8 @@ impl BasicSnippet for ObligationRounds {
                 push {self.flag} read_mem 1 pop 1 push 0 eq skiz return
                 {&ld(&v_frev)} read_mem 1 pop 1 {&st(&v_numq)}
                 {&ld(&v_numq)} addi -1 {&st(&v_cursor)}
+                push 0 {&st(&v_j)}
+                call {label("round_leaves_loop")}
                 push 0 {&st(&v_c)}
                 call {label("open_loop")}
                 return
@@ -316,6 +341,19 @@ impl BasicSnippet for ObligationRounds {
                 return
         );
 
+        // Load the fields of the obligation at v_p. Its encoding is that of
+        // the values, the points, the width, d, log₂|L|, o and the root.
+        let load_fields = triton_asm!(
+            {&ld(&v_p)} addi 1 read_mem 1 pop 1 {&st(&v_nv)}
+            {&ld(&v_p)} read_mem 1 pop 1 {&ld(&v_p)} add addi 1 {&st(&v_pp)}
+            {&ld(&v_pp)} addi 1 read_mem 1 pop 1 {&st(&v_m)}
+            {&ld(&v_pp)} read_mem 1 pop 1 {&ld(&v_pp)} add addi 1 {&st(&v_f)}
+            {&ld(&v_f)} read_mem 1 pop 1 {&st(&v_width)}
+            {&ld(&v_f)} addi 1 read_mem 1 pop 1 {&st(&v_d)}
+            {&ld(&v_f)} addi 2 read_mem 1 pop 1 {&st(&v_log)}
+            {&ld(&v_f)} addi 3 read_mem 1 pop 1 {&st(&v_o)}
+        );
+
         // Pass 1: check every obligation and classify it, as `ObligationPlan::new`.
         let plan_code = triton_asm!(
             {label("plan")}:
@@ -329,13 +367,7 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_page)} addi {PLAN_OFFSET} {&ld(&v_j)} push {plan::SIZE} mul add {&st(&v_entry)}
                 {&ld(&v_e)} addi 1 {&st(&v_p)}
                 {&ld(&v_e)} read_mem 1 pop 1 addi 1 {&ld(&v_e)} add {&st(&v_e)}
-
-                // the fields
-                {&ld(&v_p)} read_mem 1 pop 1 {&st(&v_se)}
-                {&ld(&v_p)} addi 1 read_mem 1 pop 1 {&st(&v_m)}
-                {&ld(&v_p)} {&ld(&v_se)} add addi 1 read_mem 1 pop 1 {&st(&v_d)}
-                {&ld(&v_p)} {&ld(&v_se)} add addi 2 read_mem 1 pop 1 {&st(&v_log)}
-                {&ld(&v_p)} {&ld(&v_se)} add addi 3 read_mem 1 pop 1 {&st(&v_o)}
+                {&load_fields}
 
                 // well formed: 1 ≤ log2|L| ≤ 31, o ≠ 0, d ≤ |L|/2, 1 ≤ m < d;
                 // 1 ≤ m < d ≤ |L|/2 implies log2|L| ≥ 2, so the first bound
@@ -347,9 +379,14 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_m)} push 0 eq push 0 eq assert error_id {malformed}
                 {&ld(&v_d)} {&ld(&v_m)} lt assert error_id {malformed}
 
+                // c·m values: div_mod crashes if c = 0
+                {&ld(&v_width)} {&ld(&v_nv)} div_mod
+                push 0 eq assert error_id {malformed}
+                {&ld(&v_m)} eq assert error_id {malformed}
+
                 // no point in L: x^|L| ≠ o^|L|
                 {&ld(&v_log)} addi -1 push 2 pow {&ld(&v_o)} pow dup 0 mul {&st(&v_ol)}
-                {&ld(&v_m)} {&ld(&v_p)} addi 5
+                {&ld(&v_m)} {&ld(&v_pp)} addi 2
                 call {label("points_loop")}
                 pop 2
 
@@ -376,7 +413,7 @@ impl BasicSnippet for ObligationRounds {
                 dup 2 dup 2 dup 2 xx_mul
                 {&ld(&v_ol)} push -1 mul add
                 x_invert pop 3
-                addi 6 swap 1 addi -1 swap 1
+                addi 3 swap 1 addi -1 swap 1
                 recurse
 
             {label("plan_direct")}:
@@ -426,11 +463,7 @@ impl BasicSnippet for ObligationRounds {
         // Load the fields of the obligation of plan entry `v_entry`.
         let load_obligation = triton_asm!(
             {&ld(&v_entry)} addi {plan::POINTER} read_mem 1 pop 1 {&st(&v_p)}
-            {&ld(&v_p)} read_mem 1 pop 1 {&st(&v_se)}
-            {&ld(&v_p)} addi 1 read_mem 1 pop 1 {&st(&v_m)}
-            {&ld(&v_p)} {&ld(&v_se)} add addi 1 read_mem 1 pop 1 {&st(&v_d)}
-            {&ld(&v_p)} {&ld(&v_se)} add addi 2 read_mem 1 pop 1 {&st(&v_log)}
-            {&ld(&v_p)} {&ld(&v_se)} add addi 3 read_mem 1 pop 1 {&st(&v_o)}
+            {&load_fields}
             {&ld(&v_d)} {&ld(&v_m)} push -1 mul add {&st(&v_q)}
         );
         // _ → _, a new column at v_col
@@ -439,25 +472,29 @@ impl BasicSnippet for ObligationRounds {
             {&ld(&v_ncols)} addi 1 {&st(&v_ncols)}
         );
         // Fill the column at v_col from the obligation at v_p, with κ, ψ and
-        // the exponent on the stack: _ [κ] [ψ] exp → _
+        // the exponent on the stack, and τ at v_tau: _ [κ] [ψ] exp → _
         let fill_obligation_column = triton_asm!(
             {&col_field(col::EXP)} write_mem 1 pop 1
             {&col_field(col::PSI)} {&write_xfe}
             {&col_field(col::KAPPA)} {&write_xfe}
             {&ld(&v_m)} {&col_field(col::M)} write_mem 1 pop 1
-            {&ld(&v_p)} addi 2 {&col_field(col::PAIRS)} write_mem 1 pop 1
-            {&ld(&v_p)} addi 2 {&ld(&v_m)} call {label("weights")}
+            {&ld(&v_width)} {&col_field(col::WIDTH)} write_mem 1 pop 1
+            {&ld(&v_tau)} {&col_field(col::TAU)} {&write_xfe}
+            call {label("combined_pairs")}
+            {&ld(&v_pairs)} {&col_field(col::PAIRS)} write_mem 1 pop 1
+            {&ld(&v_pairs)} {&ld(&v_m)} call {label("weights")}
             {&col_field(col::WEIGHTS)} write_mem 1 pop 1
-            {&ld(&v_p)} {&ld(&v_se)} add addi 8 read_mem 5 pop 1
+            {&ld(&v_f)} addi 8 read_mem 5 pop 1
             {&col_field(col::ROOT)} write_mem 5 pop 1
         );
 
         // Pass 2: the direct obligations.
         let direct = triton_asm!(
             {label("direct")}:
-                push 2 call {sample_scalars}
+                push 3 call {sample_scalars}
                 dup 0 addi 1 {&read_xfe} {&st(&v_theta)}
-                addi 4 {&read_xfe} {&st(&v_psi)}
+                dup 0 addi 4 {&read_xfe} {&st(&v_psi)}
+                addi 7 {&read_xfe} {&st(&v_tau)}
                 push 0 push 0 push 1 {&st(&v_wpow)}
                 push 0 {&st(&v_j)}
                 call {label("direct_loop")}
@@ -509,10 +546,8 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_log2d)} pick 2 push -1 mul add
                 add add read_mem 1 pop 1 {&st(&v_nood)}
 
-                // θ, ψ; the root of g; the out-of-domain points and values
-                push 2 call {sample_scalars}
-                dup 0 addi 1 {&read_xfe} {&st(&v_theta)}
-                addi 4 {&read_xfe} {&st(&v_psi)}
+                // τ; the root of g; the out-of-domain points and values
+                push 1 call {sample_scalars} addi 1 {&read_xfe} {&st(&v_tau)}
                 {&ld(&v_piter)} call {next_as_merkle_root} {&st(&v_groot)}
                 {&ld(&v_nood)} call {sample_scalars} {&st(&v_oodp)}
                 {&ld(&v_piter)} call {next_as_ood_values} {&st(&v_oodv)}
@@ -522,16 +557,19 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_nq)} {&ld(&v_log)} push 2 pow call {sample_indices} {&st(&v_idx)}
                 call {label("dedup")}
 
-                // the member's values at the queries
+                // the member's rows at the queries, authenticated later
                 {&ld(&v_piter)} call {next_as_values} {&st(&v_vals)}
-                {&ld(&v_vals)} read_mem 1 pop 1 {&ld(&v_nu)} eq
+                {&ld(&v_vals)} read_mem 1 pop 1 {&ld(&v_nu)} {&ld(&v_width)} mul eq
                 assert error_id {wrong_number}
                 {&ld(&v_piter)} call {next_as_auth} pop 1
+                {&ld(&v_u)} {&ld(&v_entry)} addi {plan::QUERIES} write_mem 1 pop 1
+                {&ld(&v_vals)} {&ld(&v_entry)} addi {plan::VALUES} write_mem 1 pop 1
 
-                // the member's batch, in the scratch column
+                // the obligation's quotient, in the scratch column: κ = 1, no
+                // degree correction
                 push {scratch_col.write_address()} {&st(&v_col)}
-                {&ld(&v_theta)}
-                {&ld(&v_psi)}
+                push 0 push 0 push 1
+                push 0 push 0 push 0
                 push 1
                 {&fill_obligation_column}
 
@@ -545,7 +583,7 @@ impl BasicSnippet for ObligationRounds {
                 call {label("ood_pairs_loop")}
 
                 push 32 {&ld(&v_log)} push -1 mul add push 2 pow push {root_of_unity_2_32} pow {&st(&v_omega)}
-                {&ld(&v_p)} {&ld(&v_se)} add addi 4 {&st(&v_mroot)}
+                {&ld(&v_tau)} {&st(&v_ctau)}
                 push 0 {&st(&v_n)}
                 call {label("query_loop")}
 
@@ -553,6 +591,8 @@ impl BasicSnippet for ObligationRounds {
                 {&new_column}
                 push 0 push 0 push 1 {&col_field(col::KAPPA)} {&write_xfe}
                 {&ld(&v_psi)} {&col_field(col::PSI)} {&write_xfe}
+                push 1 {&col_field(col::WIDTH)} write_mem 1 pop 1
+                push 0 push 0 push 0 {&col_field(col::TAU)} {&write_xfe}
                 {&ld(&v_dy)} {&ld(&v_b)} push -1 mul add {&ld(&v_s)} add addi 1
                 {&col_field(col::EXP)} write_mem 1 pop 1
                 {&ld(&v_s)} {&col_field(col::M)} write_mem 1 pop 1
@@ -572,18 +612,15 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_n)} addi 1 {&st(&v_n)}
                 recurse
 
-            // Per distinct query q: authenticate the value, and add the pair
-            // (x, f(x)) with x = o·ω^q.
+            // Per distinct query q: add the pair (x, f(x)) with x = o·ω^q.
             {label("query_loop")}:
                 {&ld(&v_n)} {&ld(&v_nu)} eq skiz return
                 {&ld(&v_u)} {&ld(&v_n)} add addi 1 read_mem 1 pop 1 {&st(&v_r)}
-                push 1 {&ld(&v_log)} push 2 pow {&ld(&v_r)} add
-                {&ld(&v_vals)} {&ld(&v_n)} push 3 mul add addi 1
-                call {label("verify_leaf")}
-
                 {&ld(&v_r)} {&ld(&v_omega)} pow {&ld(&v_o)} mul {&st(&v_xi_pt)}
                 push {scratch_col.write_address()} {&ld(&v_xi_pt)}
-                {&ld(&v_vals)} {&ld(&v_n)} push 3 mul add addi 1 {&read_xfe}
+                {&ld(&v_vals)} addi 1 {&ld(&v_n)} {&ld(&v_width)} mul push 3 mul add
+                {&ld(&v_width)}
+                call {label("combine")}
                 call {label("term")}
                 {&ld(&v_gp)} {&ld(&v_nood)} {&ld(&v_n)} add push 6 mul add {&write_xfe}
                 push 0 push 0 {&ld(&v_xi_pt)}
@@ -668,8 +705,10 @@ impl BasicSnippet for ObligationRounds {
             {label("open_loop")}:
                 {&ld(&v_c)} {&ld(&v_ncols)} eq skiz return
                 {&ld(&v_page)} {&ld(&v_c)} push {col::SIZE} mul add {&st(&v_col)}
+                {&col_field(col::WIDTH)} read_mem 1 pop 1 {&st(&v_owidth)}
                 {&ld(&v_piter)} call {next_as_values} {&st(&v_ovals)}
-                {&ld(&v_ovals)} read_mem 1 pop 1 {&ld(&v_numq)} eq assert error_id {wrong_number}
+                {&ld(&v_ovals)} read_mem 1 pop 1 {&ld(&v_numq)} {&ld(&v_owidth)} mul eq
+                assert error_id {wrong_number}
                 {&ld(&v_piter)} call {next_as_auth} pop 1
                 {&ld(&v_ovals)} addi 1 {&col_field(col::OPENED)} write_mem 1 pop 1
                 {&col_field(col::ROOT)} {&st(&v_mroot)}
@@ -683,18 +722,52 @@ impl BasicSnippet for ObligationRounds {
                 push 1
                 {&ld(&v_frev)} {&ld(&v_t)} push {EXTENSION_DEGREE + 1} mul add addi {EXTENSION_DEGREE + 1}
                 read_mem 1 pop 1 {&ld(&v_dlen)} add
-                {&ld(&v_ovals)} {&ld(&v_t)} push 3 mul add addi 1
+                {&ld(&v_ovals)} addi 1 {&ld(&v_t)} {&ld(&v_owidth)} mul push 3 mul add
+                {&ld(&v_owidth)} push 3 mul
                 call {label("verify_leaf")}
                 {&ld(&v_t)} addi 1 {&st(&v_t)}
+                recurse
+
+            // The leaves that the rounds read, for each obligation with a round.
+            {label("round_leaves_loop")}:
+                {&ld(&v_j)} {&ld(&v_nobl)} eq skiz return
+                {&ld(&v_page)} addi {PLAN_OFFSET} {&ld(&v_j)} push {plan::SIZE} mul add {&st(&v_entry)}
+                {&ld(&v_entry)} addi {plan::KIND} read_mem 1 pop 1
+                skiz call {label("round_leaves")}
+                {&ld(&v_j)} addi 1 {&st(&v_j)}
+                recurse
+
+            {label("round_leaves")}:
+                {&load_obligation}
+                {&ld(&v_f)} addi 4 {&st(&v_mroot)}
+                {&ld(&v_entry)} addi {plan::QUERIES} read_mem 1 pop 1 {&st(&v_u)}
+                {&ld(&v_entry)} addi {plan::VALUES} read_mem 1 pop 1 {&st(&v_vals)}
+                {&ld(&v_u)} read_mem 1 pop 1 {&st(&v_nu)}
+                push 0 {&st(&v_n)}
+                call {label("round_leaf_loop")}
+                return
+
+            {label("round_leaf_loop")}:
+                {&ld(&v_n)} {&ld(&v_nu)} eq skiz return
+                push 1 {&ld(&v_log)} push 2 pow
+                {&ld(&v_u)} {&ld(&v_n)} add addi 1 read_mem 1 pop 1 add
+                {&ld(&v_vals)} addi 1 {&ld(&v_n)} {&ld(&v_width)} mul push 3 mul add
+                {&ld(&v_width)} push 3 mul
+                call {label("verify_leaf")}
+                {&ld(&v_n)} addi 1 {&st(&v_n)}
                 recurse
 
             // _ [acc] → _ [acc + Σ_c term_c]
             {label("term_all_loop")}:
                 {&ld(&v_c)} {&ld(&v_ncols)} eq skiz return
                 {&ld(&v_page)} {&ld(&v_c)} push {col::SIZE} mul add {&st(&v_col)}
+                {&col_field(col::TAU)} {&read_xfe} {&st(&v_ctau)}
+                {&col_field(col::WIDTH)} read_mem 1 pop 1 {&st(&v_owidth)}
                 {&ld(&v_col)} {&ld(&v_mx)}
-                {&col_field(col::OPENED)} read_mem 1 pop 1 {&ld(&v_cursor)} push 3 mul add
-                {&read_xfe}
+                {&col_field(col::OPENED)} read_mem 1 pop 1
+                {&ld(&v_cursor)} {&ld(&v_owidth)} mul push 3 mul add
+                {&ld(&v_owidth)}
+                call {label("combine")}
                 call {label("term")}
                 xx_add
                 {&ld(&v_c)} addi 1 {&st(&v_c)}
@@ -702,9 +775,9 @@ impl BasicSnippet for ObligationRounds {
         );
 
         let subroutines = triton_asm!(
-            // _ 1 node_index *leaf → _, against the root at *v_mroot
+            // _ 1 node_index *row num_words → _, against the root at *v_mroot
             {label("verify_leaf")}:
-                push 0 push 0 pick 2 {&read_xfe}
+                call {hash_varlen}
                 call {label("traverse")}
                 pick 5 pop 1 pick 5 pop 1
                 {&ld(&v_mroot)} addi 4 read_mem 5 pop 1
@@ -766,6 +839,45 @@ impl BasicSnippet for ObligationRounds {
                 {&neg_xfe} push 1 add
                 {&ld(&v_ginv)} xx_mul
                 return
+
+            // _ *row c → _ [Σ_l τ^l·row_l], with τ at v_ctau: Horner's rule
+            // from the last entry
+            {label("combine")}:
+                swap 1 dup 1 addi -1 push 3 mul add
+                push 0 push 0 push 0
+                call {label("combine_loop")}
+                pick 4 pop 1 pick 3 pop 1
+                return
+
+            // _ count *entry [acc] → _ 0 *entry' [acc']
+            {label("combine_loop")}:
+                dup 4 push 0 eq skiz return
+                {&ld(&v_ctau)} xx_mul
+                dup 3 {&read_xfe} xx_add
+                pick 3 addi -3 place 3
+                pick 4 addi -1 place 4
+                recurse
+
+            // The pairs (V_i, x_i) of the obligation at v_p, with τ at v_tau,
+            // in a new array at v_pairs.
+            {label("combined_pairs")}:
+                {&ld(&v_tau)} {&st(&v_ctau)}
+                {&ld(&v_bump)} {&st(&v_pairs)}
+                {&ld(&v_bump)} {&ld(&v_m)} push 6 mul add {&st(&v_bump)}
+                push 0 {&st(&v_pi)}
+                call {label("combined_pairs_loop")}
+                return
+
+            {label("combined_pairs_loop")}:
+                {&ld(&v_pi)} {&ld(&v_m)} eq skiz return
+                {&ld(&v_p)} addi 2 {&ld(&v_pi)} {&ld(&v_width)} mul push 3 mul add
+                {&ld(&v_width)}
+                call {label("combine")}
+                {&ld(&v_pairs)} {&ld(&v_pi)} push 6 mul add {&write_xfe}
+                {&ld(&v_pp)} addi 2 {&ld(&v_pi)} push 3 mul add {&read_xfe}
+                {&ld(&v_pairs)} {&ld(&v_pi)} push 6 mul add addi 3 {&write_xfe}
+                {&ld(&v_pi)} addi 1 {&st(&v_pi)}
+                recurse
 
             // _ *pairs m → _ *weights, w_i = 1/∏_{l≠i}(x_i - x_l)
             {label("weights")}:

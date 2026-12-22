@@ -215,12 +215,12 @@ this order:
 
 | Block | Tree | Leaves | Digests |
 | :--- | :--- | :--- | :--- |
-| 0 | the codeword of each obligation that is not direct, in order | the distinct queried points of L, in order of first occurrence | log₂ \|L\| per leaf |
 | i, for i = 1, …, M + 1 | vᵢ₋₁ | the distinct folded indices of round i, in the order of their first occurrence among the sampled indices | log₂(\|Lᵢ₋₁\| / 𝗄) per leaf |
 | M + 2 | main table | the t₀ indices sampled in round 1 | t₀ · log₂ \|D\| |
 | M + 3 | auxiliary table | the same | t₀ · log₂ \|D\| |
 | M + 4 | quotient table | the same | t₀ · log₂ \|D\| |
-| M + 5 | the committed words of the obligation rounds, in order | the same | t₀ · log₂ \|D\| per word |
+| M + 5 | the tree of each obligation that is not direct, in order | the distinct queried points of L of its round, in order of first occurrence | log₂ \|L\| per leaf |
+| M + 6 | the committed words of the obligation rounds, in order | the t₀ indices sampled in round 1 | t₀ · log₂ \|D\| per word |
 
 Here round M + 1 is the final round. Within a table block, the paths come in
 the order of the sampled indices. The total is
@@ -237,6 +237,13 @@ inlined: `sponge_init`, `sponge_absorb_mem`, the padding of `hash_varlen`, and
 the leaf with folded index f, until the node index is 1. Here f < L, since f
 is a sampled index masked with L − 1 (690). The order of the checks does not
 matter (section [The Checks](#the-checks)).
+
+The leaves of the obligations' trees are hashes of rows too, so
+`ObligationRounds` checks the paths of block M + 5 after the last challenge
+as well, in `openings_label`. Each round records, in the plan entry of its
+obligation, the list of its distinct queries and the pointer to the values it
+read. `round_leaves_loop` then hashes each row of c values with `HashVarlen`
+and applies `merkle_step` from the node index |L| + q.
 
 **The proof hints.** The proof hints are the words that `ProofHints`
 describes: a *map* of 2|L₀|/𝗄 words, followed by a *stream*.
@@ -388,7 +395,7 @@ The two verifiers absorb and squeeze in this order:
 | 8 | `sample_scalars(1)`: α | `SampleScalarOne` |
 | 9 | dequeue 4 out-of-domain rows, 2 out-of-domain quotient segments | `DequeueNextAs`, six calls |
 | 10 | `LinearCombinationWeights::sample`, which is `sample_scalars(3)`: μ, ν, γ | `SampleScalarsStaticLengthDynMalloc`, with `num_elements: 3` |
-| 10a | if c has obligations, `ObligationPlan::verify`: if one is direct, `sample_scalars(2)`; for each other one, `sample_scalars(2)`, dequeue `MerkleRoot`, `sample_scalars(s)`, dequeue `StirOutOfDomainValues`, `sample_indices(t, \|L\|)`, dequeue `ObligationValues` and `AuthenticationStructure`, `sample_scalars(1)`; then `sample_scalars(1)` | `ObligationRounds`: `SampleScalars`, `DequeueNextAs`, `SampleIndices`, in the same order (section [The Obligation Rounds](#the-obligation-rounds)) |
+| 10a | if c has obligations, `ObligationPlan::verify`: if one is direct, `sample_scalars(3)`; for each other one, `sample_scalars(1)`, dequeue `MerkleRoot`, `sample_scalars(s)`, dequeue `StirOutOfDomainValues`, `sample_indices(t, \|L\|)`, dequeue `ObligationValues` and `AuthenticationStructure`, `sample_scalars(1)`; then `sample_scalars(1)` | `ObligationRounds`: `SampleScalars`, `DequeueNextAs`, `SampleIndices`, in the same order (section [The Obligation Rounds](#the-obligation-rounds)) |
 | 11 | `Stir::verify`: dequeue `MerkleRoot` | `DequeueNextAs` |
 | 12 | for each full round i: `sample_scalars(1)`: zᵢ₋₁; dequeue `MerkleRoot`; `sample_scalars(sᵢ)`; dequeue `StirOutOfDomainValues`; `sample_indices`; dequeue `StirResponse`; `sample_scalars(1)`: ψᵢ | `StirVerify`, `round_loop`: `SampleScalarOne`, `DequeueNextAs`, `SampleScalars`, `DequeueNextAs`; `process_queries`: `sample_loop` or `sample_loop_out`, `dequeue_response`; `SampleScalarOne` |
 | 13 | final round: `sample_scalars(1)`: z_M; dequeue `Polynomial` | `StirVerify`, `final_round`: `SampleScalarOne`, `DequeueNextAs` |
@@ -645,25 +652,30 @@ The verifier computes ⌈log₂ n⌉ as `log_2_floor` of 2n − 1. If b ≤ |D|,
 ⌊log₂(|D|/b)⌋ = log₂|D| − ⌈log₂ b⌉, whether b is a power of 2 or not. This is
 the integer logarithm that the Rust plan computes.
 
-**The quotients.** Let a column have the evaluations (xᵢ, vᵢ). The Rust
-verifier computes (u − Ans(x))/Z(x), where Ans is the interpolant and Z the
-zerofier of the points. The tasm verifier computes Σᵢ wᵢ(u − vᵢ)/(x − xᵢ),
-with the barycentric weights wᵢ = 1/∏_{l≠i}(xᵢ − x_l). The two are equal,
-because 1 = Z(x)·Σᵢ wᵢ/(x − xᵢ) and Ans(x) = Z(x)·Σᵢ wᵢvᵢ/(x − xᵢ). Both
+**The quotients.** Let a column have width c, the points xᵢ and the values
+vᵢ,ₗ, and let u₀, …, u_{c−1} be its row at x. The Rust verifier computes
+Σₗ τ^l·(uₗ − Ansₗ(x))/Z(x), where Ansₗ is the interpolant of column l and Z
+the zerofier of the points. The tasm verifier computes Σᵢ wᵢ(U − Vᵢ)/(x − xᵢ),
+with U = Σₗ τ^l·uₗ and Vᵢ = Σₗ τ^l·vᵢ,ₗ by Horner's rule (`combine`), and
+the barycentric weights wᵢ = 1/∏_{k≠i}(xᵢ − x_k). The two are equal,
+because 1 = Z(x)·Σᵢ wᵢ/(x − xᵢ) and Ansₗ(x) = Z(x)·Σᵢ wᵢvᵢ,ₗ/(x − xᵢ). Both
 verifiers compute the factor of the degree correction as
 (1 − (ψx)^e)/(1 − ψx), and as e if ψx = 1.
 
 **The queries.** Let q be a queried index of L, with x = o·ω^q. Both
-verifiers authenticate the value u at leaf q and compute the obligation's
-quotient value at x from it, as in the paragraph above. This value and x form
-a pair of the word g of the round.
+verifiers compute the obligation's quotient value at x from the row at leaf
+q, as in the paragraph above. This value and x form a pair of the word g of
+the round. The Rust verifier authenticates the rows in the round; the tasm
+verifier after the last challenge (section
+[Inputs](#inputs-from-nondeterminism)). Both authenticate the same rows
+against the same root, so they reject the same proofs.
 
 | # | Check | Rust | tasm |
 | :--- | :--- | :--- | :--- |
-| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`, and a repeated point makes it crash in `weights`. The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m < d ≤ \|L\|/2 implies log₂\|L\| ≥ 2. |
+| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`, and a repeated point makes it crash in `weights`; c = 0 makes `div_mod` crash, and the number of values must equal c·m (710). The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m < d ≤ \|L\|/2 implies log₂\|L\| ≥ 2. |
 | O2 | Each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan_round`: `assert` (711) |
 | O3 | The numbers of out-of-domain values, of values of an obligation round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
-| O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` takes the value with two zeros as the leaf. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. |
+| O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` hashes the row with `HashVarlen`, as `Obligation::leaf` does. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. |
 | O5 | C16 with the obligation term: f₀(x) = y(x) + Σ_b ξ^(b+1)·h_b(x) | `ObligationCheck::value` in the linear combination | `term_all` before `assert_top_two_xfes_eq` (230, 231, 232) |
 
 | # | Rust panic | tasm |

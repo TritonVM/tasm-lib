@@ -311,13 +311,14 @@ impl StarkVerify {
             main_tree_auth_paths,
             aux_tree_auth_paths,
             quot_tree_auth_paths,
+            round_paths,
             opening_paths,
         ]
         .concat()
         .concat();
 
         (
-            [round_paths.concat(), stir_digests, stark_digests].concat(),
+            [stir_digests, stark_digests].concat(),
             stir_hints,
             proof_stream.sponge,
         )
@@ -1744,16 +1745,20 @@ pub mod tests {
         )
     }
 
-    /// A proof of a program that writes one direct obligation and two
-    /// obligations on a subgroup of length 2^14, which get fold rounds.
+    /// A proof of a program that writes one direct obligation of width 2 and
+    /// two obligations of widths 3 and 1 on a subgroup of length 2^12, which
+    /// get rounds.
     fn proof_with_obligations(stark: Stark) -> (Claim, Proof) {
         let mut rng = StdRng::seed_from_u64(0x0b1);
-        let mut witness = |offset, log2_len, degree_bound: usize, num_points| ObligationWitness {
-            coefficients: (0..degree_bound).map(|_| rng.random()).collect(),
-            domain_offset: offset,
-            log2_domain_length: log2_len,
-            points: (0..num_points).map(|_| rng.random()).collect(),
-        };
+        let mut witness =
+            |offset, log2_len, degree_bound: usize, width, num_points| ObligationWitness {
+                coefficients: (0..width)
+                    .map(|_| (0..degree_bound).map(|_| rng.random()).collect())
+                    .collect(),
+                domain_offset: offset,
+                log2_domain_length: log2_len,
+                points: (0..num_points).map(|_| rng.random()).collect(),
+            };
         let copy_input = |len| {
             let code = "read_io 1 write_pcs 1 ".repeat(len) + "halt";
             Program::from_code(&code).unwrap()
@@ -1762,9 +1767,9 @@ pub mod tests {
         // the shape of the stream, and with it the padded height, does not
         // depend on the values
         let mut witnesses = vec![
-            witness(bfe!(1), 0, 0, 2),
-            witness(bfe!(1), 12, 1 << 9, 4),
-            witness(bfe!(1), 12, 300, 1),
+            witness(bfe!(1), 0, 0, 2, 2),
+            witness(bfe!(1), 12, 1 << 9, 3, 4),
+            witness(bfe!(1), 12, 300, 1, 1),
         ];
         let dummies = witnesses
             .iter()
@@ -1773,7 +1778,9 @@ pub mod tests {
                 domain_offset: w.domain_offset,
                 log2_domain_length: w.log2_domain_length,
                 degree_bound: 0,
-                evaluations: w.points.iter().map(|&x| (x, x)).collect(),
+                width: w.coefficients.len() as u32,
+                points: w.points.clone(),
+                values: vec![xfe!(0); w.coefficients.len() * w.points.len()],
             })
             .collect_vec();
         let stream_len = Obligation::stream(&dummies).len();
@@ -1783,7 +1790,13 @@ pub mod tests {
         let ldt = stark.ldt(aet.padded_height()).unwrap();
         let domain = ldt.initial_domain();
         let ldt_degree_bound = stark.ldt_degree_bound(&*ldt);
-        witnesses[0] = witness(domain.offset(), domain.len().ilog2(), ldt_degree_bound, 2);
+        witnesses[0] = witness(
+            domain.offset(),
+            domain.len().ilog2(),
+            ldt_degree_bound,
+            2,
+            2,
+        );
 
         let degree_bounds = [ldt_degree_bound, 1 << 9, 300];
         let obligations = witnesses
@@ -1805,10 +1818,10 @@ pub mod tests {
         stark.verify(&claim, &proof).unwrap();
         run_tasm_verifier(stark, &claim, &claim, &proof).unwrap();
 
-        // a wrong value of an obligation without and of one with a round
-        for (j, i) in [(0, 1), (1, 3)] {
+        // a wrong value of an obligation without and of two with a round
+        for (j, i) in [(0, 3), (1, 7), (2, 0)] {
             let mut wrong_claim = claim.clone();
-            wrong_claim.obligations[j].evaluations[i].1 += xfe!(1);
+            wrong_claim.obligations[j].values[i] += xfe!(1);
             assert!(stark.verify(&wrong_claim, &proof).is_err());
             assert!(run_tasm_verifier(stark, &wrong_claim, &claim, &proof).is_err());
         }
