@@ -12,6 +12,31 @@ pub(crate) fn claim_type() -> StructType {
             ("version".to_owned(), DataType::U32),
             ("input".to_owned(), DataType::List(Box::new(DataType::Bfe))),
             ("output".to_owned(), DataType::List(Box::new(DataType::Bfe))),
+            (
+                "obligations".to_owned(),
+                DataType::List(Box::new(DataType::StructRef(obligation_type()))),
+            ),
+        ],
+    }
+}
+
+/// The type of an evaluation obligation; it *must* match
+/// `triton_vm::obligation::Obligation`.
+pub(crate) fn obligation_type() -> StructType {
+    StructType {
+        name: "Obligation".to_owned(),
+        fields: vec![
+            ("root".to_owned(), DataType::Digest),
+            ("domain_offset".to_owned(), DataType::Bfe),
+            ("log2_domain_length".to_owned(), DataType::U32),
+            ("degree_bound".to_owned(), DataType::U32),
+            (
+                "evaluations".to_owned(),
+                DataType::List(Box::new(DataType::Tuple(vec![
+                    DataType::Xfe,
+                    DataType::Xfe,
+                ]))),
+            ),
         ],
     }
 }

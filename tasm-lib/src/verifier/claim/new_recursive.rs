@@ -38,7 +38,11 @@ impl BasicSnippet for NewRecursive {
             .len();
         let claim_alloc = library.kmalloc(claim_size.try_into().unwrap());
         const METADATA_SIZE_FOR_FIELD_WITH_VEC_VALUE: usize = 2;
-        let output_field_pointer = claim_alloc.write_address();
+        // The claim has no obligations: its field `obligations` is the field
+        // size 1 and the list length 0.
+        let obligations_field_pointer = claim_alloc.write_address();
+        let output_field_pointer = obligations_field_pointer + bfe!(2);
+        let write_obligations_field = write_words_to_memory_pop_pointer(2);
         let output_field_size: u32 = (1 + self.output_size).try_into().unwrap();
         let input_field_pointer = output_field_pointer + bfe!(output_field_size + 1);
         let input_field_size: u32 = (1 + self.input_size).try_into().unwrap();
@@ -63,6 +67,11 @@ impl BasicSnippet for NewRecursive {
             {entrypoint}:
                 // _
 
+                push 0
+                push 1
+                push {obligations_field_pointer}
+                {&write_obligations_field}
+                // _
 
                 // Write output and its length indicator for the field and the length indicator for
                 // the list to memory

@@ -276,6 +276,7 @@ mod tests {
                 individual_tokens,
                 digests: Default::default(),
                 ram: Default::default(),
+                obligations: Default::default(),
             }
         }
 

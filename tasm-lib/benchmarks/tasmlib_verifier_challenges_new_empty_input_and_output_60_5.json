@@ -1,6 +1,6 @@
 [
   {
-    "name": "tasmlib_verifier_challenges_new_empty_input_and_output_59_4",
+    "name": "tasmlib_verifier_challenges_new_empty_input_and_output_60_5",
     "benchmark_result": {
       "clock_cycle_count": 1724,
       "hash_table_height": 1854,
@@ -11,7 +11,7 @@
     "case": "CommonCase"
   },
   {
-    "name": "tasmlib_verifier_challenges_new_empty_input_and_output_59_4",
+    "name": "tasmlib_verifier_challenges_new_empty_input_and_output_60_5",
     "benchmark_result": {
       "clock_cycle_count": 1724,
       "hash_table_height": 1854,

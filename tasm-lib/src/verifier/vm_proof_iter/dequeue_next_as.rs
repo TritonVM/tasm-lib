@@ -46,7 +46,7 @@ impl DequeueNextAs {
             ProofItemVariant::QuotientSegmentsElements => {
                 Vec::<RandQuotientSegments>::compute_size_and_assert_valid_size_indicator(library)
             }
-            ProofItemVariant::StirOutOfDomainValues => {
+            ProofItemVariant::StirOutOfDomainValues | ProofItemVariant::ObligationValues => {
                 Vec::<XFieldElement>::compute_size_and_assert_valid_size_indicator(library)
             }
             ProofItemVariant::Polynomial => {
@@ -693,6 +693,9 @@ mod tests {
                 StirOutOfDomainValues => ProofItem::StirOutOfDomainValues(
                     Arbitrary::arbitrary(&mut unstructured).unwrap(),
                 ),
+                ObligationValues => {
+                    ProofItem::ObligationValues(Arbitrary::arbitrary(&mut unstructured).unwrap())
+                }
                 Polynomial => {
                     ProofItem::Polynomial(Arbitrary::arbitrary(&mut unstructured).unwrap())
                 }

@@ -143,6 +143,14 @@ impl BasicSnippet for NewEmptyInputAndOutput {
                 push {scalar_write_index(ChallengeId::StandardOutputTerminal)}
                 write_mem {EXTENSION_DEGREE}
                 pop 1
+
+                // Store `obligation_stream_terminal`: the claim has no obligations
+                push {EvalArg::default_initial().coefficients[2]}
+                push {EvalArg::default_initial().coefficients[1]}
+                push {EvalArg::default_initial().coefficients[0]}
+                push {scalar_write_index(ChallengeId::ObligationStreamTerminal)}
+                write_mem {EXTENSION_DEGREE}
+                pop 1
                 // _
 
                 push {scalars_pointer}
@@ -218,7 +226,7 @@ mod tests {
 
     #[macro_rules_attr::apply(test)]
     fn new_challenge_empty_input_output_pbt() {
-        const NUM_OF_CLAIM_DERIVED_CHALLENGES: usize = 4;
+        const NUM_OF_CLAIM_DERIVED_CHALLENGES: usize = ChallengeId::NUM_DERIVED_CHALLENGES;
         ShadowedProcedure::new(NewEmptyInputAndOutput {
             num_of_claim_derived_challenges: NUM_OF_CLAIM_DERIVED_CHALLENGES,
             num_of_fiat_shamir_challenges: Challenges::COUNT - NUM_OF_CLAIM_DERIVED_CHALLENGES,
@@ -238,7 +246,7 @@ mod benches {
 
     #[macro_rules_attr::apply(test)]
     fn benchmark() {
-        const NUM_OF_CLAIM_DERIVED_CHALLENGES: usize = 4;
+        const NUM_OF_CLAIM_DERIVED_CHALLENGES: usize = ChallengeId::NUM_DERIVED_CHALLENGES;
         ShadowedProcedure::new(NewEmptyInputAndOutput {
             num_of_claim_derived_challenges: 4,
             num_of_fiat_shamir_challenges: Challenges::COUNT - NUM_OF_CLAIM_DERIVED_CHALLENGES,
