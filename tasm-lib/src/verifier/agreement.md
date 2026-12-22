@@ -662,7 +662,7 @@ k·r^k/xᵢ.
 
 | # | Check | Rust | tasm |
 | :--- | :--- | :--- | :--- |
-| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`. log₂\|L\| ≥ 4 follows from 8 ≤ d ≤ \|L\|/2. |
+| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`, and a repeated point makes it crash in `weights`. log₂\|L\| ≥ 4 follows from 8 ≤ d ≤ \|L\|/2. |
 | O2 | Each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan_fold`: `assert` (711) |
 | O3 | The numbers of out-of-domain values, of values of a fold round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
 | O4 | The opened values are in the trees of the obligations, of the folded words and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` takes the value with two zeros as the leaf. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. |
@@ -670,7 +670,7 @@ k·r^k/xᵢ.
 
 | # | Rust panic | tasm |
 | :--- | :--- | :--- |
-| P6 | A column has repeated points among its evaluations, in `lagrange_interpolate_zipped`. | `weights`: a product is 0, and `x_invert` crashes. |
+| P6 | A folded word has repeated points among its out-of-domain points and queries, in `lagrange_interpolate_zipped`. For obligations, O1 excludes this. | `weights`: a product is 0, and `x_invert` crashes. |
 | P7 | A point of a column equals the point x of D or L at which it is evaluated, in the division by Z(x). | `term_loop`: `x_invert` crashes. For obligations, O1 excludes this. For a folded word, O2 makes L^k and D disjoint, so only an out-of-domain point of the round can lie in D. |
 
 The node indices of the trees are below 2³², as `merkle_step` requires:
