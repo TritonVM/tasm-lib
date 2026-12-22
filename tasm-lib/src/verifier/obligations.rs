@@ -424,10 +424,10 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_nood)} push {UNSUPPORTED} eq push 0 eq assert error_id {unsupported}
 
                 // the queries fit into L^k, the points into B/k, and the
-                // quotient's degree bound under d_y
+                // quotient's degree bound under d_y, for at least s + 1 points
                 {&ld(&v_nq)} {&ld(&v_log)} addi -3 push 2 pow lt push 0 eq assert error_id {unsupported}
                 {&ld(&v_fb)} {&ld(&v_nq)} {&ld(&v_nood)} add lt assert error_id {unsupported}
-                {&ld(&v_fb)} {&ld(&v_nq)} {&ld(&v_nood)} add push -1 mul add
+                {&ld(&v_fb)} {&ld(&v_nood)} addi 1 push -1 mul add
                 {&ld(&v_dy)} lt push 0 eq assert error_id {unsupported}
 
                 push 1 {&ld(&v_entry)} addi {plan::KIND} write_mem 1 pop 1
