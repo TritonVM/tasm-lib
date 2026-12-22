@@ -133,7 +133,7 @@ impl BasicSnippet for MerkleVerify {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x9b284f64b33e2ed2.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x6fc81ad82935cc2a.into());
         sign_offs
     }
 }

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6f921f0dfbd376aa71b91e0a3feca44f3a08cd66500af471695ec1f392ae322b # shrinks to input = _PropertyTestArgs { left: 0, right: 0 }

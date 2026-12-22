@@ -384,8 +384,8 @@ impl BasicSnippet for VerifyMmrSuccessor {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x698257ab2241648e.into());
-        sign_offs.insert(Reviewer("alan"), 0x698257ab2241648e.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xc2aabe469a98f5ff.into());
+        sign_offs.insert(Reviewer("alan"), 0xc2aabe469a98f5ff.into());
         sign_offs
     }
 }

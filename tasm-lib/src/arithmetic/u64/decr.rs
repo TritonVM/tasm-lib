@@ -86,7 +86,7 @@ impl BasicSnippet for Decr {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0xda9ba12ab0484b81.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x2f83e8e005ac62ad.into());
         sign_offs
     }
 }

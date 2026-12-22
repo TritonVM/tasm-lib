@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc df5526e0efddbf4fbd8a9776efa6f2f367b8aee3849dcee6ef2970143b8f3955 # shrinks to input = _LtU128RandomizedTestIdenticalArgsArgs { v: 0 }

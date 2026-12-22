@@ -53,7 +53,7 @@ impl BasicSnippet for Length {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0xf8f4b3001a85379e.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xc959b5cf7682b5b3.into());
         sign_offs
     }
 }

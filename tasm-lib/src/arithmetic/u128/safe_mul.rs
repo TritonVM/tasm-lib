@@ -185,7 +185,7 @@ impl BasicSnippet for SafeMul {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x80aab5fcca0080c2.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xcac52558afc47b28.into());
         sign_offs
     }
 }
