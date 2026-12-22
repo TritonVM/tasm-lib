@@ -17,6 +17,11 @@ readme = "README.md"
 [profile.release]
 lto = "thin"
 
+# The tests spend most of their time in Triton VM. Level 1 makes them several
+# times faster; level 3 is no faster, and takes far longer to build.
+[profile.dev.package."*"]
+opt-level = 1
+
 [workspace.dependencies.tasm-object-derive]
 version = "9.1.1"
 path = "tasm-object-derive"
