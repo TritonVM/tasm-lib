@@ -388,9 +388,9 @@ The two verifiers absorb and squeeze in this order:
 | 10 | `LinearCombinationWeights::sample`, which is `sample_scalars(3)`: μ, ν, γ | `SampleScalarsStaticLengthDynMalloc`, with `num_elements: 3` |
 | 10a | if c has obligations, `ObligationPlan::verify`: if one is direct, `sample_scalars(3)`; for each other one, `sample_scalars(1)`, dequeue `MerkleRoot`, `sample_points_outside_base_field(s)`, dequeue `StirOutOfDomainValues`, `sample_indices(\|L\|, t)`, dequeue `ObligationValues` and `AuthenticationStructure`, `sample_scalars(1)`; then `sample_scalars(1)` | `ObligationRounds`: `SampleScalars`, `SamplePointsOutsideBaseField`, `DequeueNextAs`, `SampleIndices`, in the same order (section [The Obligation Rounds](#the-obligation-rounds)) |
 | 11 | `Stir::verify`: dequeue `MerkleRoot` | `DequeueNextAs` |
-| 12 | for each full round i: `sample_points_outside_base_field(1)`: zᵢ₋₁; dequeue `MerkleRoot`; `sample_points_outside_base_field(sᵢ)`; dequeue `StirOutOfDomainValues`; `sample_indices`; dequeue `StirResponse`; `sample_points_outside_base_field(1)`: ψᵢ | `StirVerify`, `round_loop`: `SampleScalarOutsideBaseField` (`log2_power: 0`), `DequeueNextAs`, `SamplePointsOutsideBaseField`, `DequeueNextAs`; `process_queries`: `sample_loop` or `sample_loop_out`, `dequeue_response`; `SampleScalarOutsideBaseField` (`log2_power: 0`) |
+| 12 | for each full round i: `sample_points_outside_base_field(1)`: zᵢ₋₁; dequeue `MerkleRoot`; `sample_points_outside_base_field(sᵢ)`; dequeue `StirOutOfDomainValues`; `sample_indices`; dequeue `StirResponse`; `sample_points_outside_base_field(1)`: ψᵢ | `StirVerify`, `round_loop`: `SampleScalarOutsideBaseField` (`log2_power: 0`), `DequeueNextAs`, `SamplePointsOutsideBaseField`, `DequeueNextAs`; `process_queries`: `dequeue_response`, then `sample_loop` or `sample_loop_out`; `SampleScalarOutsideBaseField` (`log2_power: 0`) |
 | 13 | final round: `sample_points_outside_base_field(1)`: z_M; dequeue `Polynomial` | `StirVerify`, `final_round`: `SampleScalarOutsideBaseField` (`log2_power: 0`), `DequeueNextAs` |
-| 14 | final round: `sample_indices`; dequeue `StirResponse` | `process_queries`: `sample_loop`, `dequeue_response` |
+| 14 | final round: `sample_indices`; dequeue `StirResponse` | `process_queries`: `dequeue_response`, then `sample_loop` |
 
 No `StirResponse` item is absorbed, and no `ObligationValues` item: after
 step 14 and the openings of the tables, both verifiers dequeue an
@@ -627,7 +627,9 @@ points:
 The rounds write the flag at their entry, before any read, so a preset value
 of its cell does not matter. All other state of `ObligationRounds` is written
 before it is read: the variables and tables in static memory, and the columns,
-the plan and the arrays in a page from `DynMalloc` (see item 4).
+the plan and the arrays in a page from `DynMalloc` (see item 4). The arrays
+take fewer than 3 times the sum of the bounds `obligation_proof_len`, which
+counts 9 words for every point, so fewer than 2²⁷ words, and stay in that page.
 
 **The plan.** For each obligation, both verifiers compute the same
 classification and parameters. An obligation is direct if |L| = |D| and
@@ -670,8 +672,8 @@ same order.
 
 | # | Check | Rust | tasm |
 | :--- | :--- | :--- | :--- |
-| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); `plan_loop` checks that c ≠ 0 and `points_loop` that no point lies in L, and the number of values must equal c·m (710). Both verifiers check that the points are distinct later, where V₁ computes the barycentric weights in `weights` (710), which take quadratic time: in the direct batch, after its three challenges, and in an obligation round, after the rows. The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m ≤ d − 2 ≤ \|L\|/2 − 2 implies log₂\|L\| ≥ 2. Both verifiers check each obligation completely, well-formedness apart from repeated points before support and the bound on proof size, before the next, so they report the same error for the first obligation that fails. |
-| O2 | There are at most `MAX_NUM_OBLIGATIONS` obligations, and each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan`: `lt` and `assert` (711), so that the columns and the plan fit below the bump allocator, as compile-time assertions check; `plan_round`: `assert` (711) |
+| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); `plan_loop` checks that c ≠ 0 and `points_loop` that no point lies in L, and the number of values must equal c·m (710). Both verifiers check that the points are distinct later, where V₁ computes the barycentric weights in `weights` (710), which take quadratic time: in the direct batch, after its three challenges, and in an obligation round, after the rows. The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m ≤ d − 2 ≤ \|L\|/2 − 2 implies log₂\|L\| ≥ 3. Both verifiers check each obligation completely, well-formedness apart from repeated points before support and the bound on proof size, before the next, so they report the same error for the first obligation that fails. |
+| O2 | There are at most `MAX_NUM_OBLIGATIONS` obligations, each obligation that is not direct is supported, and the bounds on proof size hold. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan`: `lt` and `assert` (711), so that the columns and the plan fit below the bump allocator, as compile-time assertions check; `plan_round`: `assert` (711); `fits`: `split`, `lt` and `assert` (711) |
 | O3 | The numbers of out-of-domain values, of values of an obligation round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
 | O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` hashes the row with `HashVarlen`, as `Obligation::leaf` does. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. Both verifiers authenticate the rows of the rounds after the last challenge and after the rows of the three tables, first those of the rounds in order, then the openings of the committed words: V₁ in `openings_label`, the Rust verifier in `ObligationCheck::read_openings`. |
 | O5 | C16 with the obligation term: f₀(x) = y(x) + Σ_b ξ^(b+1)·h_b(x) | `ObligationCheck::value` in the linear combination | `term_all` before `assert_top_two_xfes_eq` (230, 231, 232) |

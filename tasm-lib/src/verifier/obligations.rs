@@ -455,6 +455,7 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_t0)} {&ld(&v_log2d)} mul push 2 mul add addi 1
                 push {Digest::LEN} mul add
                 addi 36
+                {&ld(&v_m)} push 9 mul add
                 dup 0 split push {MAX_OBLIGATION_ITEM_LEN} swap 1 lt
                 swap 1 push 0 eq mul assert error_id {unsupported}
                 {&ld(&v_proof_len)} add dup 0 {&st(&v_proof_len)}
