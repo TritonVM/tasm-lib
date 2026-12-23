@@ -200,7 +200,7 @@ values that the prover controls. The table names what binds each.
 | Value | Where | Bound by |
 | :--- | :--- | :--- |
 | The encoding of c | `ram` | The transcript, which absorbs c first (section [Transcript](#transcript)). |
-| The encoding of π | `ram` | Items that the transcript absorbs: the transcript. Table rows: the Merkle roots of the tables, by C15. STIR leaves: the STIR roots, by S5. Rows of obligations and of the words g (`ObligationValues`): the roots of the obligations and of the words g, by O4. Authentication structures: only their lengths are read (692), and they are not bound. |
+| The encoding of π | `ram` | Items that the transcript absorbs: the transcript. Table rows: the Merkle roots of the tables, by C15. STIR leaves: the STIR roots, by S5. Rows of obligations and of the words g (`ObligationValues`): the roots of the obligations and of the words g, by O4. Authentication structures: only their lengths are read (692 in a `StirResponse`, `eq assert` in `DequeueNextAs` otherwise), and they are not bound. |
 | The authentication paths | `digests` | The comparison of the computed root with the committed root: `assert_vector` with error 693 in `merkle_leaf_loop` of `StirVerify`, for S5; `assert_vector` with error 40 in `VerifyTableRows`, for C15; `assert_vector` with error 713 in `verify_leaf` of `ObligationRounds`, for O4. |
 | The map of the proof hints | `ram`, page 0 | 690 and 682, below. |
 | The folded indices in the stream of the proof hints | `ram`, page 0 | 690 and 682, below. |
@@ -396,7 +396,7 @@ The two verifiers absorb and squeeze in this order:
 | 8 | `sample_scalars(1)`: α | `SampleScalarOne` |
 | 9 | dequeue 4 out-of-domain rows, 2 out-of-domain quotient segments | `DequeueNextAs`, six calls |
 | 10 | `LinearCombinationWeights::sample`, which is `sample_scalars(3)`: μ, ν, γ | `SampleScalarsStaticLengthDynMalloc`, with `num_elements: 3` |
-| 10a | if c has obligations, `ObligationPlan::verify`: if one is direct, `sample_scalars(3)`; for each other one, `sample_scalars(1)`, dequeue `MerkleRoot`, `sample_scalars(s)`, dequeue `StirOutOfDomainValues`, `sample_indices(t, \|L\|)`, dequeue `ObligationValues` and `AuthenticationStructure`, `sample_scalars(1)`; then `sample_scalars(1)` | `ObligationRounds`: `SampleScalars`, `DequeueNextAs`, `SampleIndices`, in the same order (section [The Obligation Rounds](#the-obligation-rounds)) |
+| 10a | if c has obligations, `ObligationPlan::verify`: if one is direct, `sample_scalars(3)`; for each other one, `sample_scalars(1)`, dequeue `MerkleRoot`, `sample_scalars(s)`, dequeue `StirOutOfDomainValues`, `sample_indices(\|L\|, t)`, dequeue `ObligationValues` and `AuthenticationStructure`, `sample_scalars(1)`; then `sample_scalars(1)` | `ObligationRounds`: `SampleScalars`, `DequeueNextAs`, `SampleIndices`, in the same order (section [The Obligation Rounds](#the-obligation-rounds)) |
 | 11 | `Stir::verify`: dequeue `MerkleRoot` | `DequeueNextAs` |
 | 12 | for each full round i: `sample_scalars(1)`: zᵢ₋₁; dequeue `MerkleRoot`; `sample_scalars(sᵢ)`; dequeue `StirOutOfDomainValues`; `sample_indices`; dequeue `StirResponse`; `sample_scalars(1)`: ψᵢ | `StirVerify`, `round_loop`: `SampleScalarOne`, `DequeueNextAs`, `SampleScalars`, `DequeueNextAs`; `process_queries`: `sample_loop` or `sample_loop_out`, `dequeue_response`; `SampleScalarOne` |
 | 13 | final round: `sample_scalars(1)`: z_M; dequeue `Polynomial` | `StirVerify`, `final_round`: `SampleScalarOne`, `DequeueNextAs` |
