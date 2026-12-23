@@ -200,7 +200,7 @@ values that the prover controls. The table names what binds each.
 | Value | Where | Bound by |
 | :--- | :--- | :--- |
 | The encoding of c | `ram` | The transcript, which absorbs c first (section [Transcript](#transcript)). |
-| The encoding of π | `ram` | Items that the transcript absorbs: the transcript. Table rows: the Merkle roots of the tables, by C15. STIR leaves: the STIR roots, by S5. Authentication structures: only their lengths are read (692), and they are not bound. |
+| The encoding of π | `ram` | Items that the transcript absorbs: the transcript. Table rows: the Merkle roots of the tables, by C15. STIR leaves: the STIR roots, by S5. Rows of obligations and of the words g (`ObligationValues`): the roots of the obligations and of the words g, by O4. Authentication structures: only their lengths are read (692), and they are not bound. |
 | The authentication paths | `digests` | The comparison of the computed root with the committed root: `assert_vector` with error 693 in `merkle_leaf_loop` of `StirVerify`, for S5; `assert_vector` with error 40 in `VerifyTableRows`, for C15; `assert_vector` with error 713 in `verify_leaf` of `ObligationRounds`, for O4. |
 | The map of the proof hints | `ram`, page 0 | 690 and 682, below. |
 | The folded indices in the stream of the proof hints | `ram`, page 0 | 690 and 682, below. |
@@ -363,8 +363,8 @@ opened leaves, in the format of `MerkleTreeInclusionProof`. Put this
 authentication structure into π in place of the one there. The result is the
 proof π' ≃ π of clause 2. The Rust verifier reads the authentication
 structures only in `MerkleTreeInclusionProof::verify`, and does not absorb them.
-So every Rust check other than S5 and C15 has the same outcome on π' as on
-π.
+So every Rust check other than S5, C15 and O4 has the same outcome on π' as
+on π.
 
 ## Transcript
 
@@ -426,7 +426,8 @@ checks the table on honest proofs. It compares two sponge states:
   `Stir::verify` itself.
 
 The tests that call this helper cover both memory layouts, the expansion
-factors 4 to 32, and the shortest execution, at the default folding factor.
+factors 4 to 32, the shortest execution, and a claim with a direct obligation
+and two obligation rounds, at the default folding factor.
 The tests `verify_from_stored_proof_output` and `verify_two_proofs` do not
 call it. The tests in `stir.rs` run `StirVerify` alone, at the folding factor
 that the environment variable `LOG2_K` selects. For proofs that are not
@@ -676,7 +677,7 @@ against the same root, so they reject the same proofs.
 | O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`, and a repeated point makes it crash in `weights`; c = 0 makes `div_mod` crash, and the number of values must equal c·m (710). The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m ≤ d − 2 ≤ \|L\|/2 − 2 implies log₂\|L\| ≥ 2. Both verifiers check each obligation completely, well-formedness before support, before the next, so they report the same error for the first obligation that fails, with two exceptions: V₁ crashes instead of returning 710 for a point in L or c = 0, and it finds a repeated point only in `weights`, after the plan, so a later obligation can fail first in V₁. Both reject in every case. |
 | O2 | There are at most `MAX_NUM_OBLIGATIONS` obligations, and each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan`: `lt` and `assert` (711), so that the columns and the plan fit below the bump allocator, as compile-time assertions check; `plan_round`: `assert` (711) |
 | O3 | The numbers of out-of-domain values, of values of an obligation round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
-| O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` hashes the row with `HashVarlen`, as `Obligation::leaf` does. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. |
+| O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` hashes the row with `HashVarlen`, as `Obligation::leaf` does. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. V₁ authenticates the rows of the rounds after the last challenge, in `openings_label`, and the Rust verifier during each round. So if a row of a round fails and a later check fails too, the Rust verifier returns this error and V₁ the later one. Both reject. |
 | O5 | C16 with the obligation term: f₀(x) = y(x) + Σ_b ξ^(b+1)·h_b(x) | `ObligationCheck::value` in the linear combination | `term_all` before `assert_top_two_xfes_eq` (230, 231, 232) |
 
 | # | Rust panic | tasm |
@@ -713,7 +714,7 @@ obligation rounds, these are O1 to O5, P6 and P7. There are three exceptions:
 - P3: if a point of Wᵢ lies in Gᵢ, the Rust verifier panics and V₁ need not
   crash. The point is then an out-of-domain point of round i, and item 6
   bounds the probability of this event.
-- S5 and C15 check authentication structures, which V₁ does not read. For
+- S5, C15 and O4 check authentication structures, which V₁ does not read. For
   these, the statement holds with π' in place of π. Here π' ≃ π is the proof
   that section [Inputs](#inputs-from-nondeterminism) builds from the accepted
   paths, and the statement fails only if the prover has found a collision of
@@ -758,7 +759,8 @@ V₁ halts on (c, π) only if π passes these as well:
   clause 1; see item 3. An honest prover never writes N < 2⁸.
 - The size limits of `New` and `DequeueNextAs`:
   - the proof has fewer than 2²⁶ words (302),
-  - the proof has fewer than `MAX_NUM_PROOF_ITEMS` items (303),
+  - the proof has fewer than `MAX_NUM_PROOF_ITEMS` items (303), which leaves
+    room for six items for each of `MAX_NUM_OBLIGATIONS` obligations,
   - each item of dynamic size has fewer than 2²² words, and a `StirResponse`
     has fewer than 2²² leaves and 2²² digests (692),
   - the proof, its length and their sum are u32 (`pop_count`).
@@ -782,9 +784,13 @@ V₁ halts on (c, π) only if π passes these as well:
    [Proof of Agreement](#proof-of-agreement)). Either the Rust verifier should
    reject log₂ N < 8, or V₁ should accept it. No proof has been run that shows
    this; the argument is from `Verifier::verify`. The size limits are a
-   second gap: no honest proof with N ≤ 2²⁸ and the parameters in use fails
-   them, but this document does not show that every proof the Rust verifier
-   accepts stays within them.
+   second gap: no honest proof with N ≤ 2²⁸, the parameters in use and no
+   obligations fails them, but this document does not show that every proof
+   the Rust verifier accepts stays within them. Obligations make the gap
+   reachable by honest proofs: the rows of an obligation round of width c
+   take 3c words per distinct query in one item, so a wide enough obligation
+   exceeds 2²² words (692), and many obligations together exceed 2²⁶ words
+   (302).
 4. **Memory outside the encodings.** Clause 2 allows any value of
    `NonDeterminism`, including values of `ram` at addresses outside the
    encodings of c and π and the proof hints. This document does not show that

@@ -1749,6 +1749,23 @@ pub mod tests {
     /// two obligations of widths 3 and 1 on a subgroup of length 2^12, which
     /// get rounds.
     fn proof_with_obligations(stark: Stark) -> (Claim, Proof) {
+        let (program, input, witnesses, obligations) = program_with_obligations(stark);
+        let non_determinism = NonDeterminism::default().with_obligations(witnesses);
+        let (_, claim, proof) = triton_vm::prove_program(program, input, non_determinism).unwrap();
+        assert_eq!(obligations, claim.obligations);
+        (claim, proof)
+    }
+
+    /// The program of [`proof_with_obligations`], its input, the witnesses of
+    /// its obligations, and the obligations.
+    fn program_with_obligations(
+        stark: Stark,
+    ) -> (
+        Program,
+        PublicInput,
+        Vec<ObligationWitness>,
+        Vec<Obligation>,
+    ) {
         let mut rng = StdRng::seed_from_u64(0x0b1);
         let mut witness =
             |offset, log2_len, degree_bound: usize, width, num_points| ObligationWitness {
@@ -1805,10 +1822,21 @@ pub mod tests {
             .map(|(w, d)| w.obligation(d as u32).unwrap())
             .collect_vec();
         let input = PublicInput::new(Obligation::stream(&obligations));
+        (program, input, witnesses, obligations)
+    }
+
+    #[macro_rules_attr::apply(test)]
+    fn transcript_with_obligations_ends_in_the_rust_verifiers_sponge_state() {
+        let stark = Stark::default();
+        let (program, input, witnesses, _) = program_with_obligations(stark);
         let non_determinism = NonDeterminism::default().with_obligations(witnesses);
-        let (_, claim, proof) = triton_vm::prove_program(program, input, non_determinism).unwrap();
-        assert_eq!(obligations, claim.obligations);
-        (claim, proof)
+        test_verify_and_report_basic_features(
+            non_determinism,
+            program,
+            &input.individual_tokens,
+            stark,
+            MemoryLayout::conventional_static(),
+        );
     }
 
     #[macro_rules_attr::apply(test)]
