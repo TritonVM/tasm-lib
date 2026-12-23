@@ -33,6 +33,7 @@
 //! challenge.
 
 use triton_vm::obligation::MAX_LOG2_DOMAIN_LENGTH;
+use triton_vm::obligation::MAX_NUM_OBLIGATIONS;
 use triton_vm::prelude::*;
 use triton_vm::proof_item::ProofItemVariant;
 use twenty_first::math::traits::PrimitiveRootOfUnity;
@@ -77,6 +78,8 @@ mod plan {
 /// Where the plan and the bump allocator start in the page of the snippet.
 const PLAN_OFFSET: u64 = 1 << 22;
 const BUMP_OFFSET: u64 = 1 << 23;
+const _: () = assert!((MAX_NUM_OBLIGATIONS * col::SIZE) as u64 <= PLAN_OFFSET);
+const _: () = assert!(PLAN_OFFSET + (MAX_NUM_OBLIGATIONS * plan::SIZE) as u64 <= BUMP_OFFSET);
 
 /// The width of the table of the numbers of out-of-domain points.
 const TABLE_WIDTH: usize = 33;
@@ -357,6 +360,8 @@ impl BasicSnippet for ObligationRounds {
         // Pass 1: check every obligation and classify it, as `ObligationPlan::new`.
         let plan_code = triton_asm!(
             {label("plan")}:
+                // the columns, below the plan, have room for this many
+                push {MAX_NUM_OBLIGATIONS + 1} {&ld(&v_nobl)} lt assert error_id {unsupported}
                 {&ld(&v_claim)} addi 2 {&st(&v_e)}
                 push 0 {&st(&v_j)}
                 call {label("plan_loop")}
@@ -369,7 +374,7 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_e)} read_mem 1 pop 1 addi 1 {&ld(&v_e)} add {&st(&v_e)}
                 {&load_fields}
 
-                // well formed: 1 ≤ log2|L| ≤ 31, o ≠ 0, d ≤ |L|/2, 1 ≤ m < d;
+                // well formed: 1 ≤ log2|L| ≤ 31, o ≠ 0, d ≤ |L|/2, 1 ≤ m ≤ d - 2;
                 // 1 ≤ m < d ≤ |L|/2 implies log2|L| ≥ 2, so the first bound
                 // only keeps the exponent of |L|/2 from underflowing
                 push {MAX_LOG2_DOMAIN_LENGTH + 1} {&ld(&v_log)} lt assert error_id {malformed}
@@ -377,7 +382,7 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_o)} push 0 eq push 0 eq assert error_id {malformed}
                 {&ld(&v_d)} {&ld(&v_log)} addi -1 push 2 pow lt push 0 eq assert error_id {malformed}
                 {&ld(&v_m)} push 0 eq push 0 eq assert error_id {malformed}
-                {&ld(&v_d)} {&ld(&v_m)} lt assert error_id {malformed}
+                {&ld(&v_d)} {&ld(&v_m)} addi 1 lt assert error_id {malformed}
 
                 // c·m values: div_mod crashes if c = 0
                 {&ld(&v_width)} {&ld(&v_nv)} div_mod

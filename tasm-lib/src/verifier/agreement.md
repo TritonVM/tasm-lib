@@ -220,7 +220,7 @@ this order:
 | M + 3 | auxiliary table | the same | t₀ · log₂ \|D\| |
 | M + 4 | quotient table | the same | t₀ · log₂ \|D\| |
 | M + 5 | the tree of each obligation that is not direct, in order | the distinct queried points of L of its round, in order of first occurrence | log₂ \|L\| per leaf |
-| M + 6 | the committed words of the obligation rounds, in order | the t₀ indices sampled in round 1 | t₀ · log₂ \|D\| per word |
+| M + 6 | the tree of each direct obligation, in order, then the word g of each obligation round, in order | the t₀ indices sampled in round 1 | t₀ · log₂ \|D\| per tree |
 
 Here round M + 1 is the final round. Within a table block, the paths come in
 the order of the sampled indices. The total is
@@ -672,15 +672,15 @@ against the same root, so they reject the same proofs.
 
 | # | Check | Rust | tasm |
 | :--- | :--- | :--- | :--- |
-| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`, and a repeated point makes it crash in `weights`; c = 0 makes `div_mod` crash, and the number of values must equal c·m (710). The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m < d ≤ \|L\|/2 implies log₂\|L\| ≥ 2. |
-| O2 | Each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan_round`: `assert` (711) |
+| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`, and a repeated point makes it crash in `weights`; c = 0 makes `div_mod` crash, and the number of values must equal c·m (710). The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m ≤ d − 2 ≤ \|L\|/2 − 2 implies log₂\|L\| ≥ 2. Both verifiers check each obligation completely, well-formedness before support, before the next, so they report the same error for the first obligation that fails; a repeated point is the exception, which V₁ finds only in `weights`, after the plan. |
+| O2 | There are at most `MAX_NUM_OBLIGATIONS` obligations, and each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan`: `lt` and `assert` (711), so that the columns and the plan fit below the bump allocator, as compile-time assertions check; `plan_round`: `assert` (711) |
 | O3 | The numbers of out-of-domain values, of values of an obligation round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
 | O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` hashes the row with `HashVarlen`, as `Obligation::leaf` does. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. |
 | O5 | C16 with the obligation term: f₀(x) = y(x) + Σ_b ξ^(b+1)·h_b(x) | `ObligationCheck::value` in the linear combination | `term_all` before `assert_top_two_xfes_eq` (230, 231, 232) |
 
 | # | Rust panic | tasm |
 | :--- | :--- | :--- |
-| P6 | The word g of a round has repeated points among its out-of-domain points and queries, in `lagrange_interpolate_zipped`. For obligations, O1 excludes this. | `weights`: a product is 0, and `x_invert` crashes. |
+| P6 | The word g of a round has repeated points among its out-of-domain points and queries, in `Polynomial::lagrange_interpolate`, in `QuotientBatch::new`. For obligations, O1 excludes this. | `weights`: a product is 0, and `x_invert` crashes. |
 | P7 | A point of a column equals the point x of D or L at which it is evaluated, in the division by Z(x). | `term_loop`: `x_invert` crashes. For obligations, O1 excludes this. For the word g of a round, O2 makes L and D disjoint, so only an out-of-domain point of the round can lie in D. |
 
 The node indices of the trees are below 2³², as `merkle_step` requires:
