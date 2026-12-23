@@ -20,7 +20,6 @@ use crate::array::horner_rows::{
     HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_powers, write_powers_times_top,
 };
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
-use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
 use crate::hashing::algebraic_hasher::sample_scalars_static_length_dyn_malloc::SampleScalarsStaticLengthDynMalloc;
 use crate::prelude::*;
 use crate::verifier::challenges;
@@ -32,6 +31,7 @@ use crate::verifier::master_table::verify_table_rows::VerifyTableRows;
 use crate::verifier::obligations::ObligationRounds;
 use crate::verifier::out_of_domain_points::OodPoint;
 use crate::verifier::out_of_domain_points::OutOfDomainPoints;
+use crate::verifier::sample_outside_base_field::SampleScalarOutsideBaseField;
 use crate::verifier::stir;
 use crate::verifier::stir::DeriveStirFromStark;
 use crate::verifier::stir::ProofHints;
@@ -189,7 +189,7 @@ impl StarkVerify {
             .unwrap();
 
         // Out-of-domain point current row
-        let _out_of_domain_point_curr_row = proof_stream.sample_scalars(1);
+        let _out_of_domain_point_curr_row = Stark::sample_out_of_domain_point(&mut proof_stream);
 
         // Six out-of-domain values
         proof_stream
@@ -424,7 +424,12 @@ impl BasicSnippet for StarkVerify {
                 num_elements: 1,
             }));
         let domain_generator = library.import(Box::new(PrimitiveRootOfUnity));
-        let sample_scalar_one = library.import(Box::new(SampleScalarOne));
+        // α, sampled again until α^k lies outside the base field, as
+        // `Stark::sample_out_of_domain_point` samples it
+        const _: () = assert!(NUM_QUOTIENT_SEGMENTS.is_power_of_two());
+        let sample_scalar_one = library.import(Box::new(SampleScalarOutsideBaseField {
+            log2_power: NUM_QUOTIENT_SEGMENTS.ilog2(),
+        }));
         let calculate_out_of_domain_points = library.import(Box::new(OutOfDomainPoints));
         let divide_out_zerofiers = library.import(Box::new(DivideOutZerofiers));
         let inner_product_quotient_summands = library.import(Box::new(HornerOfXfes {

@@ -46,6 +46,7 @@ use crate::hashing::algebraic_hasher::sample_scalars::SampleScalars;
 use crate::library::StaticAllocation;
 use crate::memory::dyn_malloc::DynMalloc;
 use crate::prelude::*;
+use crate::verifier::sample_outside_base_field::SamplePointsOutsideBaseField;
 use crate::verifier::stir;
 use crate::verifier::vm_proof_iter::dequeue_next_as::DequeueNextAs;
 
@@ -169,6 +170,7 @@ impl BasicSnippet for ObligationRounds {
 
         let dyn_malloc = library.import(Box::new(DynMalloc));
         let sample_scalars = library.import(Box::new(SampleScalars));
+        let sample_points = library.import(Box::new(SamplePointsOutsideBaseField));
         let sample_indices = library.import(Box::new(SampleIndices));
         let hash_varlen = library.import(Box::new(HashVarlen));
         let xfe_pow = library.import(Box::new(XfeModPowU32));
@@ -549,7 +551,7 @@ impl BasicSnippet for ObligationRounds {
                 // τ; the root of g; the out-of-domain points and values
                 push 1 call {sample_scalars} addi 1 {&read_xfe} {&st(&v_tau)}
                 {&ld(&v_piter)} call {next_as_merkle_root} {&st(&v_groot)}
-                {&ld(&v_nood)} call {sample_scalars} {&st(&v_oodp)}
+                {&ld(&v_nood)} call {sample_points} {&st(&v_oodp)}
                 {&ld(&v_piter)} call {next_as_ood_values} {&st(&v_oodv)}
                 {&ld(&v_oodv)} read_mem 1 pop 1 {&ld(&v_nood)} eq assert error_id {wrong_number}
 

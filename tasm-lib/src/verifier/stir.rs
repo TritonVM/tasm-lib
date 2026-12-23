@@ -32,11 +32,11 @@ use twenty_first::math::traits::PrimitiveRootOfUnity;
 use twenty_first::prelude::MerkleTreeInclusionProof;
 
 use crate::arithmetic::xfe::mod_pow_u32::XfeModPowU32;
-use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
-use crate::hashing::algebraic_hasher::sample_scalars::SampleScalars;
 use crate::library::StaticAllocation;
 use crate::memory::dyn_malloc::DynMalloc;
 use crate::prelude::*;
+use crate::verifier::sample_outside_base_field::SamplePointsOutsideBaseField;
+use crate::verifier::sample_outside_base_field::SampleScalarOutsideBaseField;
 use crate::verifier::vm_proof_iter::dequeue_next_as::DequeueNextAs;
 
 /// The smallest log₂ of the padded height that the verifier accepts.
@@ -625,9 +625,10 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let label = |name: &str| format!("{ep}_{name}");
 
         let dyn_malloc = library.import(Box::new(DynMalloc));
-        let sample_scalar_one = library.import(Box::new(SampleScalarOne));
+        let sample_scalar_one =
+            library.import(Box::new(SampleScalarOutsideBaseField { log2_power: 0 }));
         let xfe_pow = library.import(Box::new(XfeModPowU32));
-        let sample_scalars = library.import(Box::new(SampleScalars));
+        let sample_points = library.import(Box::new(SamplePointsOutsideBaseField));
         let dequeue = |library: &mut Library, proof_item| {
             library.import(Box::new(DequeueNextAs { proof_item }))
         };
@@ -663,7 +664,6 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let v_count = alloc(1);
         let v_ak = alloc(3);
         let v_o = alloc(3);
-        let v_dup = alloc(1);
         let v_num_ood = alloc(1);
         let v_n = alloc(1);
         let v_poly = alloc(1);
@@ -749,9 +749,6 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let unique_loop = label("unique_loop");
         let collect_ood = label("collect_ood");
         let collect_ood_loop = label("collect_ood_loop");
-        let dup_in_domain_loop = label("dup_in_domain_loop");
-        let dup_in_domain = label("dup_in_domain");
-        let dup_ood_loop = label("dup_ood_loop");
         let append_ood = label("append_ood");
         let precompute = label("precompute");
         let final_round = label("final_round");
@@ -760,6 +757,8 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let merkle_traverse = label("merkle_traverse");
         let dequeue_response = label("dequeue_response");
         let finish = label("finish");
+        let sample_gamma = label("sample_gamma");
+        let gamma_ood_loop = label("gamma_ood_loop");
         let absorb_loop = label("absorb_loop");
         let horner = label("horner");
         let horner_loop = label("horner_loop");
@@ -1031,7 +1030,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 {&st(&v_cur_root)}
 
                 {&ld(&v_round_ptr)} addi 1 read_mem 1 pop 1
-                call {sample_scalars} {&st(&v_ood_points)}
+                call {sample_points} {&st(&v_ood_points)}
 
                 {&ld(&v_iter)} call {next_ood_values}
                 dup 0 read_mem 1 pop 1
@@ -1196,40 +1195,14 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 pop 2
                 return
 
-            // _ s k
+            // _ s k: the out-of-domain points lie outside the base field, which
+            // contains the domain, and are distinct, so each is a new point of
+            // the quotient set
             {collect_ood_loop}:
                 dup 1 dup 1 eq skiz return
                 {&ld(&v_ood_points)} dup 1 push 3 mul add addi 3 read_mem 3 pop 1
                 {&st(&v_o)}
-                push 0 {&st(&v_dup)}
-                // only a point in the base field can be in the domain
-                {&ld(&v_o)} pop 1 push 0 eq swap 1 push 0 eq mul
-                skiz call {dup_in_domain}
-                {&ld(&v_num_ood)} push 0 call {dup_ood_loop} pop 2
-                {&ld(&v_dup)} push 0 eq skiz call {append_ood}
-                addi 1
-                recurse
-
-            {dup_in_domain}:
-                {&ld(&v_count)} push 0 call {dup_in_domain_loop} pop 2
-                return
-
-            // _ count u
-            {dup_in_domain_loop}:
-                dup 1 dup 1 eq skiz return
-                {&ld(&v_ybase)} dup 1 push {RECORD} mul add addi 1 read_mem 1 pop 1
-                push 0 push 0 pick 2
-                {&ld(&v_o)} {&xfe_eq}
-                {&ld(&v_dup)} add {&st(&v_dup)}
-                addi 1
-                recurse
-
-            // _ n k
-            {dup_ood_loop}:
-                dup 1 dup 1 eq skiz return
-                {&ld(&v_oodbase)} dup 1 push 6 mul add addi 2 read_mem 3 pop 1
-                {&ld(&v_o)} {&xfe_eq}
-                {&ld(&v_dup)} add {&st(&v_dup)}
+                call {append_ood}
                 addi 1
                 recurse
 
@@ -1282,6 +1255,28 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
             // After the last challenge: absorb the stream of the proof hints
             // into the sponge, squeeze gamma, and check all polynomials of the
             // hints at gamma, call by call.
+            // Squeeze γ until γ^k lies outside the base field and γ is no
+            // out-of-domain point. Then γ is not 0 and lies in no domain, and
+            // no γ - p and no γ^k - x^k of the checks below is 0.
+            {sample_gamma}:
+                sponge_squeeze
+                {&st(&v_gamma)} pop 5 pop 2
+                {&ld(&v_gamma)} {&xx_pow_k}
+                pop 1 push 0 eq swap 1 push 0 eq mul push 0 eq
+                {&region(Self::R_OOD_NODES)} call {gamma_ood_loop} pop 1
+                skiz return
+                recurse
+
+            // _ b *o → _ b' *o_end, for the out-of-domain points of all
+            // rounds, 6 words apart
+            {gamma_ood_loop}:
+                dup 0 {&ld(&v_oodbase)} eq skiz return
+                dup 0 addi 2 read_mem 3 pop 1
+                {&ld(&v_gamma)} {&xfe_eq}
+                push 0 eq pick 2 mul place 1
+                addi 6
+                recurse
+
             {finish}:
                 {&ld(&v_cursor)} {&ld(&v_stream)} push -1 mul add
                 addi 9 push 10 swap 1 div_mod pop 1 push 10 mul
@@ -1289,8 +1284,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 push 0 push 0 push 0 push 0 {&ld(&v_stream)}
                 call {absorb_loop}
                 pop 5 pop 1
-                sponge_squeeze
-                {&st(&v_gamma)} pop 5 pop 2
+                call {sample_gamma}
 
                 // gamma^k, and k gamma^(k - 1)
                 {&ld(&v_gamma)} {&xx_pow_k} {&st(&v_gk)}

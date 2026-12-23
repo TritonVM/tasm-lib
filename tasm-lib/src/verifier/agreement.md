@@ -522,11 +522,12 @@ be the folding challenge of the round, zᵢ₋₁ in section
   constants of the code, and cⱼ₋₁ = cⱼ · ω'^(−e). The formula divides by
   a − ω'ʲ and by 1 − s ω'ʲ (item 5).
 - The quotient set is the in-domain points first, in order of the leaves,
-  then the out-of-domain points that differ from all previous points, as
-  `unique_by` keeps them. A point repeated among the queries has one leaf and
-  one answer. `collect_ood` compares an out-of-domain point with the in-domain
-  points only if it lies in the base field, since they all do. An in-domain
-  point keeps its own answer, and so does an out-of-domain point.
+  then the out-of-domain points, as `unique_by` keeps them. A point repeated
+  among the queries has one leaf and one answer. Both verifiers sample the
+  out-of-domain points distinct and outside the base field, which contains
+  every domain (`ProofStream::sample_points_outside_base_field` and
+  `SamplePointsOutsideBaseField`), so `unique_by` removes none of them and
+  `collect_ood` appends them all.
 
 The tasm verifier performs S5 after S6 and S7, and after γ; the Rust verifier
 performs it in each round. The tasm verifier also checks the agreement of the
