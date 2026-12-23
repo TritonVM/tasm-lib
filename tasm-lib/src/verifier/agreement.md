@@ -278,7 +278,8 @@ minus 1, and each is read: so u has no further entries.
 
 *The point γ.* After the last squeeze of the transcript, V₁ absorbs the
 stream into the sponge, rounded up to a multiple of 10 words, the rate of
-Tip5, and squeezes; γ ∈ 𝔼 is three words of the result. Then it checks:
+Tip5, and squeezes; γ ∈ 𝔼 is three words of the result. It squeezes again
+until γ^𝗄 ∉ 𝔽 and γ is no out-of-domain point (`sample_gamma`). Then it checks:
 
 - For each full round i (689):
 
@@ -314,7 +315,9 @@ after the transcript depends on the claim, the roots, the out-of-domain
 values and the challenges; the stream is absorbed after it; and the revealed
 leaves, which the transcript does not absorb, are fixed by the roots unless
 the prover finds a collision of Tip5 (S5). If Tip5 is a random oracle, each
-attempt gives a γ that is uniform in 𝔼 and independent of the identities. So a
+attempt gives a γ that is uniform in a set S ⊆ 𝔼 with |S| > (1 − 2⁻¹²⁰)|𝔼|,
+the set of the conditions above, and independent of the identities; this
+multiplies the bound below by less than 1 + 2⁻¹¹⁹. So a
 prover that evaluates Tip5 Q times passes a false identity with probability at
 most
 
@@ -380,13 +383,13 @@ The two verifiers absorb and squeeze in this order:
 | 5 | dequeue `MerkleRoot` (auxiliary) | `DequeueNextAs` |
 | 6 | `sample_scalars(1)`: κ | `SampleScalarsStaticLengthDynMalloc`, with `num_elements: 1` |
 | 7 | dequeue `MerkleRoot` (quotient) | `DequeueNextAs` |
-| 8 | `sample_scalars(1)`: α | `SampleScalarOne` |
+| 8 | `Stark::sample_out_of_domain_point`: α | `SampleScalarOutsideBaseField`, with `log2_power: 2` |
 | 9 | dequeue 4 out-of-domain rows, 2 out-of-domain quotient segments | `DequeueNextAs`, six calls |
 | 10 | `LinearCombinationWeights::sample`, which is `sample_scalars(3)`: μ, ν, γ | `SampleScalarsStaticLengthDynMalloc`, with `num_elements: 3` |
-| 10a | if c has obligations, `ObligationPlan::verify`: if one is direct, `sample_scalars(3)`; for each other one, `sample_scalars(1)`, dequeue `MerkleRoot`, `sample_scalars(s)`, dequeue `StirOutOfDomainValues`, `sample_indices(\|L\|, t)`, dequeue `ObligationValues` and `AuthenticationStructure`, `sample_scalars(1)`; then `sample_scalars(1)` | `ObligationRounds`: `SampleScalars`, `DequeueNextAs`, `SampleIndices`, in the same order (section [The Obligation Rounds](#the-obligation-rounds)) |
+| 10a | if c has obligations, `ObligationPlan::verify`: if one is direct, `sample_scalars(3)`; for each other one, `sample_scalars(1)`, dequeue `MerkleRoot`, `sample_points_outside_base_field(s)`, dequeue `StirOutOfDomainValues`, `sample_indices(\|L\|, t)`, dequeue `ObligationValues` and `AuthenticationStructure`, `sample_scalars(1)`; then `sample_scalars(1)` | `ObligationRounds`: `SampleScalars`, `SamplePointsOutsideBaseField`, `DequeueNextAs`, `SampleIndices`, in the same order (section [The Obligation Rounds](#the-obligation-rounds)) |
 | 11 | `Stir::verify`: dequeue `MerkleRoot` | `DequeueNextAs` |
-| 12 | for each full round i: `sample_scalars(1)`: zᵢ₋₁; dequeue `MerkleRoot`; `sample_scalars(sᵢ)`; dequeue `StirOutOfDomainValues`; `sample_indices`; dequeue `StirResponse`; `sample_scalars(1)`: ψᵢ | `StirVerify`, `round_loop`: `SampleScalarOne`, `DequeueNextAs`, `SampleScalars`, `DequeueNextAs`; `process_queries`: `sample_loop` or `sample_loop_out`, `dequeue_response`; `SampleScalarOne` |
-| 13 | final round: `sample_scalars(1)`: z_M; dequeue `Polynomial` | `StirVerify`, `final_round`: `SampleScalarOne`, `DequeueNextAs` |
+| 12 | for each full round i: `sample_points_outside_base_field(1)`: zᵢ₋₁; dequeue `MerkleRoot`; `sample_points_outside_base_field(sᵢ)`; dequeue `StirOutOfDomainValues`; `sample_indices`; dequeue `StirResponse`; `sample_points_outside_base_field(1)`: ψᵢ | `StirVerify`, `round_loop`: `SampleScalarOutsideBaseField` (`log2_power: 0`), `DequeueNextAs`, `SamplePointsOutsideBaseField`, `DequeueNextAs`; `process_queries`: `sample_loop` or `sample_loop_out`, `dequeue_response`; `SampleScalarOutsideBaseField` (`log2_power: 0`) |
+| 13 | final round: `sample_points_outside_base_field(1)`: z_M; dequeue `Polynomial` | `StirVerify`, `final_round`: `SampleScalarOutsideBaseField` (`log2_power: 0`), `DequeueNextAs` |
 | 14 | final round: `sample_indices`; dequeue `StirResponse` | `process_queries`: `sample_loop`, `dequeue_response` |
 
 No `StirResponse` item is absorbed, and no `ObligationValues` item: after
@@ -667,7 +670,7 @@ same order.
 
 | # | Check | Rust | tasm |
 | :--- | :--- | :--- | :--- |
-| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); `points_loop` checks that no point lies in L, and that c ≠ 0, and the number of values must equal c·m (710). Both verifiers check that the points are distinct later, where V₁ computes the barycentric weights in `weights` (710), which take quadratic time: in the direct batch, after its three challenges, and in an obligation round, after the rows. The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m ≤ d − 2 ≤ \|L\|/2 − 2 implies log₂\|L\| ≥ 2. Both verifiers check each obligation completely, well-formedness apart from repeated points before support and the bound on proof size, before the next, so they report the same error for the first obligation that fails. |
+| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); `plan_loop` checks that c ≠ 0 and `points_loop` that no point lies in L, and the number of values must equal c·m (710). Both verifiers check that the points are distinct later, where V₁ computes the barycentric weights in `weights` (710), which take quadratic time: in the direct batch, after its three challenges, and in an obligation round, after the rows. The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m ≤ d − 2 ≤ \|L\|/2 − 2 implies log₂\|L\| ≥ 2. Both verifiers check each obligation completely, well-formedness apart from repeated points before support and the bound on proof size, before the next, so they report the same error for the first obligation that fails. |
 | O2 | There are at most `MAX_NUM_OBLIGATIONS` obligations, and each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan`: `lt` and `assert` (711), so that the columns and the plan fit below the bump allocator, as compile-time assertions check; `plan_round`: `assert` (711) |
 | O3 | The numbers of out-of-domain values, of values of an obligation round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
 | O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` hashes the row with `HashVarlen`, as `Obligation::leaf` does. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. Both verifiers authenticate the rows of the rounds after the last challenge and after the rows of the three tables, first those of the rounds in order, then the openings of the committed words: V₁ in `openings_label`, the Rust verifier in `ObligationCheck::read_openings`. |
