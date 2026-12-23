@@ -11,8 +11,9 @@
 //! leaves of one round, and k the folding factor. With honest hints, it
 //! crashes on a proof that [`Stir::verify`] accepts only if the
 //! degree-correction challenge ψ of a round satisfies ψ·w = 1 for a point w
-//! that the next round reads, which has probability at most |L|/|F_ext| per
-//! round for its domain L.
+//! that the next round reads, or ψ = 0, or α = 0 or ψ·α = 1 for the folding
+//! challenge α of the next round, which has probability at most
+//! (|L| + 3)/|F_ext| per round for its domain L.
 
 use std::collections::HashMap;
 
@@ -255,9 +256,10 @@ fn sum_of_quotients(
 /// use disjoint parts of the map. Only the queried offsets are set.
 ///
 /// The stream follows the map. Per round, the distinct folded indices f_u, in
-/// order of first occurrence; after the first round, the values
-/// q = (g(w) - A(w))/Z(w) of the quotient at the k points w = x_u·ω^j of every
-/// leaf u, where A interpolates the answers on the previous quotient set G and
+/// order of first occurrence; after the first round, per leaf u, the k
+/// coefficients of the polynomial of degree less than k that takes the values
+/// q = (g(w) - A(w))/Z(w) of the quotient at the k points w = x_u·ω^j, where
+/// A interpolates the answers on the previous quotient set G and
 /// Z = ∏_{p ∈ G} (X - p); after each full round, the n coefficients of A, and
 /// the n coefficients of
 ///
@@ -331,8 +333,17 @@ impl ProofHints {
         for (k, (_, indices)) in calls.iter().enumerate() {
             stream.extend(indices.iter().map(|&f| bfe!(f as u64)));
             if k > 0 {
-                let values = quotients[k - 1].iter().map(|&(_, q)| q).collect_vec();
-                stream.extend(words(&values));
+                // per leaf, the coefficients of the polynomial of degree less
+                // than k that takes the quotient values at the leaf's points
+                for leaf in quotients[k - 1].chunks(folding_factor) {
+                    let (points, values): (Vec<_>, Vec<_>) =
+                        leaf.iter().map(|&(w, q)| (w.lift(), q)).unzip();
+                    let mut c = Polynomial::interpolate(&points, &values)
+                        .coefficients()
+                        .to_vec();
+                    c.resize(folding_factor, xfe!(0));
+                    stream.extend(words(&c));
+                }
             }
             if let Some(round) = postscript.rounds.get(k) {
                 let (a, z) = &polynomials[k];
@@ -504,7 +515,8 @@ impl BasicSnippet for DeriveStirFromStark {
 /// digests, one path per distinct folded index, round by round.
 ///
 /// In place of the quotients of the revealed values, the snippet reads their
-/// values q_w from the [`ProofHints`], together with the interpolant A of
+/// values q_w from the [`ProofHints`], as the coefficients of one polynomial
+/// of degree less than k per leaf, together with the interpolant A of
 /// each quotient set and the polynomials of the final round. After the last
 /// challenge, it absorbs the hints into the sponge and squeezes γ. For every
 /// full round, with quotient set G, answers a_p, and w ranging over the points
@@ -521,7 +533,7 @@ impl BasicSnippet for DeriveStirFromStark {
 /// The answers a_p of the revealed leaves enter no check before γ. The
 /// snippet therefore folds the leaves only after squeezing γ, in one pass per
 /// round that also evaluates the sums over w, with the intermediate values on
-/// the stack.
+/// the stack and tables of powers of the round's challenges in memory.
 ///
 /// The folding factor k is a compile-time parameter, a power of 2 of at least
 /// 4; [`stir_verify_for`] picks the one of a [`Stark`]. The parameters in
@@ -594,6 +606,8 @@ impl<const FOLDING_FACTOR: usize> StirVerify<FOLDING_FACTOR> {
     const R_CALLS: u32 = 7;
     /// Per full round: num_ood, *ood, n, *A, *M, ψ.
     const R_ROUNDS: u32 = 8;
+    /// The tables of powers that the quotiented leaves read; see `tables`.
+    const R_TABLES: u32 = 9;
 }
 
 impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
@@ -667,12 +681,10 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let v_num_ood = alloc(1);
         let v_n = alloc(1);
         let v_poly = alloc(1);
-        // the degree correction of the previous round: ψ, ψ^(n+1), n + 1,
-        // and ω^-(n+1)
+        // the degree correction of the previous round: ψ, ψ^(n+1), n + 1
         let v_psi = alloc(3);
         let v_pp = alloc(3);
         let v_e1 = alloc(1);
-        let v_nu = alloc(1);
         // the stream of the proof hints: its start, and the next word to read
         let v_stream = alloc(1);
         let v_cursor = alloc(1);
@@ -705,6 +717,21 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let v_pm = alloc(3);
         let v_w = alloc(3);
         let v_sw = alloc(3);
+        // per call after the first: ℓ = ⌊e/k⌋, α^r, β^r with β = 1/ψ, α^-k,
+        // β^-k, β^k, 1/(1 - ψα), and -kZ, with e = n + 1 = ℓk + r; ω^-1;
+        // per proof: the tables' address, and γ^(k-1)
+        let v_kq = alloc(1);
+        let v_ar = alloc(3);
+        let v_br = alloc(3);
+        let v_beta = alloc(3);
+        let v_aik = alloc(3);
+        let v_bik = alloc(3);
+        let v_bk = alloc(3);
+        let v_ipak = alloc(3);
+        let v_pnzk = alloc(3);
+        let v_oi = alloc(1);
+        let v_tab = alloc(1);
+        let v_g1 = alloc(3);
 
         let ld = |a: &StaticAllocation| triton_asm!(push {a.read_address()} read_mem {a.num_words()} pop 1);
         let st = |a: &StaticAllocation| triton_asm!(push {a.write_address()} write_mem {a.num_words()} pop 1);
@@ -770,6 +797,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let plain_leaf_loop = label("plain_leaf_loop");
         let quotiented_leaves = label("quotiented_leaves");
         let quotiented_leaf_loop = label("quotiented_leaf_loop");
+        let tables = label("tables");
         let sw_loop = label("sw_loop");
         let nodes = label("nodes");
         let node_loop = label("node_loop");
@@ -804,19 +832,19 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
             pick 3 dup 5 mul place 3
         );
         let fold_steps = vec![fold_step; FOLDING_FACTOR].concat();
-        // For a leaf with values f_j and quotient values q_j at z_j, and Z
-        // the zerofier of the previous quotient set:
-        // _ [γ] [-Z] ωi *pq *pf z [W] -> _ … [W + (f_j - Z q_j)/(γ - z_j)]
+        // Σ_j g_j/(γ - z_j) over a leaf with values g_j at z_j, walking
+        // the leaf backwards; the steps carry n_j = -z_j.
+        // _ [γ] ωi *p n_j [W] -> _ [γ] ωi *p' n_(j-1) [W + g_j/(γ - z_j)]
         let w_step = triton_asm!(
-            dup 12 dup 12 dup 12
-            dup 6 push -1 mul add x_invert
-            pick 8 read_mem 3 place 11
-            dup 15 dup 15 dup 15 xx_mul
-            pick 10 read_mem 3 place 13
-            xx_add xx_mul xx_add
-            pick 3 dup 6 mul place 3
+            dup 8 dup 8 dup 8
+            dup 6 add x_invert
+            pick 7 read_mem 3 place 10
+            xx_mul xx_add
+            pick 3 dup 5 mul place 3
         );
         let w_steps = vec![w_step; FOLDING_FACTOR].concat();
+        // _ [acc] *a *b -> _ [acc + Σ a_m b_m] *a' *b', over k elements
+        let dot = vec![triton_asm!(xx_dot_step); FOLDING_FACTOR].concat();
         // _ … *v x -> _ … [F], F = Σ v_j z_j/(alpha - z_j) for the leaf with
         // values at *v and root x; with x on top, alpha's first word is at
         // depth `a` and ωi at depth `o`.
@@ -832,52 +860,31 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 place 9 place 9 place 9 pop 5 pop 2
             )
         };
-        // The fold of a leaf of the previous round's degree-corrected word
-        // f = q·(1 - (ψX)^(n+1))/(1 - ψX), with quotient values q_j at
-        // z_j = x·ω^j: F = Σ q_j (1 - c_j) ω^j / ((a - ω^j)(1 - s ω^j)), with
-        // a = alpha/x, s = ψx and c_j = ψ^(n+1) z_j^(n+1), so that
-        // z_j/(alpha - z_j) = ω^j/(a - ω^j). The powers ω^j are constants.
-        // If a = ω^j or s ω^j = 1, `x_invert` crashes the VM. The steps walk
-        // the leaf backwards, from j = k - 1, and c_(j-1) = c_j ν with
-        // ν = ω^-(n+1).
-        // _ … [a] [s] ν [c] *p [F] -> _ … [a] [s] ν [c'] *p' [F']
-        let omega = BFieldElement::primitive_root_of_unity(FOLDING_FACTOR as u64).unwrap();
-        let dc_steps = (0..FOLDING_FACTOR)
-            .rev()
-            .flat_map(|j| {
-                let w = omega.mod_pow(j as u64);
-                let next_c = if j > 0 {
-                    triton_asm!(pick 6 pick 6 pick 6 dup 7 xb_mul place 6 place 6 place 6)
-                } else {
-                    vec![]
-                };
+        let k = FOLDING_FACTOR;
+        // _ r [t] *T [p] -> _ r [t] *T [p t], with p = t^m: write L_t[m], H_t[m]
+        let table_steps = (0..k)
+            .flat_map(|m| {
                 triton_asm!(
-                    dup 13 dup 13 dup 13 push {-w} add
-                    dup 13 dup 13 dup 13 push {-w} xb_mul push 1 add
-                    xx_mul x_invert
-                    dup 9 dup 9 dup 9 push -1 xb_mul push 1 add
-                    xx_mul push {w} xb_mul
-                    pick 6 read_mem 3 place 9
-                    xx_mul xx_add
-                    {&next_c}
+                    push {k} dup 8 addi {m} lt
+                    dup 3 dup 3 dup 3 dup 3 xb_mul
+                    dup 7 addi {3 * m} write_mem 3 pop 1
+                    push -1 mul addi 1
+                    dup 3 dup 3 dup 3 pick 3 xb_mul
+                    dup 6 addi {3 * (k + m)} write_mem 3 pop 1
+                    dup 6 dup 6 dup 6 xx_mul
                 )
             })
             .collect_vec();
-        // _ … *v x -> _ … [F], for the leaf with quotient values at *v and
-        // root x; with x on top, alpha's first word is at depth `a`.
-        let fold_dc = |a: usize| {
-            triton_asm!(
-                dup 0 invert dup {a + 3} dup {a + 3} dup {a + 3} pick 3 xb_mul
-                {&ld(&v_psi)} dup 6 xb_mul
-                {&ld(&v_nu)}
-                {&ld(&v_e1)} dup 8 push {omega.inverse()} mul pow
-                {&ld(&v_pp)} pick 3 xb_mul
-                dup 11 addi {leaf_words - 1}
-                push 0 push 0 push 0
-                {&dc_steps}
-                place 15 place 15 place 15 pop 5 pop 5 pop 3
-            )
-        };
+        // the table [0, 1, γ, …, γ^(k-2)] at *tab + 12k, and γ^(k-1)
+        let gamma_table = (1..k)
+            .flat_map(|m| {
+                triton_asm!(
+                    dup 2 dup 2 dup 2 {&ld(&v_tab)} addi {3 * (4 * k + m)}
+                    write_mem 3 pop 1
+                    {&ld(&v_gamma)} xx_mul
+                )
+            })
+            .collect_vec();
         // _ … [F] -> _ …: store b = A(γ) - c F at *rec + 2, with
         // c = (alpha^k/y - 1)/k; with F on top, *rec is at depth `r` and the
         // first word of alpha^k at depth `ak`.
@@ -1100,8 +1107,8 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 eq assert error_id {Self::WRONG_NUM_REVEALED_LEAVES}
                 push 1 {&st(&v_out_done)}
 
-                // After the first round, the k quotient values of every leaf
-                // follow.
+                // After the first round, the k coefficients of the interpolant
+                // of the quotient values of every leaf follow.
                 {&ld(&v_cursor)} {&st(&v_q)}
                 {&ld(&v_cursor)} {&ld(&v_count)} push {leaf_words} mul {&ld(&v_has_pre)} mul add
                 {&st(&v_cursor)}
@@ -1297,6 +1304,12 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 {&ld(&v_gk)} {&ld(&v_gamma)} x_invert xx_mul
                 push {FOLDING_FACTOR} xb_mul {&st(&v_ck)}
 
+                {&region(Self::R_TABLES)} {&st(&v_tab)}
+                push 0 push 0 push 0 {&ld(&v_tab)} addi {12 * k} write_mem 3 pop 1
+                push 0 push 0 push 1
+                {&gamma_table}
+                {&st(&v_g1)}
+
                 {&ld(&v_k)} push 0
                 call {call_loop}
                 pop 2
@@ -1389,24 +1402,39 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 recurse
 
             // _ calls κ -> _ calls κ, after the degree correction of the
-            // previous round into ψ, ψ^(n+1), n + 1 and ω^-(n+1)
-            // _ [alpha^k] [alpha] ωi *end *rec *f *q
+            // previous round into ψ, ψ^e and e = n + 1, and the constants of
+            // the call; see `quotiented_leaf_loop`
             {quotiented_leaves}:
                 {&region(Self::R_ROUNDS)} dup 1 addi -1 push 8 mul add
                 dup 0 addi 7 read_mem 3 pop 1 {&st(&v_psi)}
                 addi 2 read_mem 1 pop 1 addi 1 {&st(&v_e1)}
-                {&ld(&v_e1)} push {omega.inverse()} pow {&st(&v_nu)}
                 {&ld(&v_e1)} {&ld(&v_psi)} call {xfe_pow} {&st(&v_pp)}
+                {&ld(&v_call)} addi 7 read_mem 3 pop 1 {&st(&v_alpha)}
+                {&ld(&v_call)} addi 10 read_mem 3 pop 1 {&st(&v_ak)}
+                {&field_of(&v_call, 4)} {&st(&v_oi)}
+                {&ld(&v_e1)} push {k} swap 1 div_mod
+                swap 1 {&st(&v_kq)}
+                // _ calls κ r
+                dup 0 {&ld(&v_alpha)} call {xfe_pow} {&st(&v_ar)}
+                {&ld(&v_psi)} x_invert {&st(&v_beta)}
+                dup 0 {&ld(&v_beta)} call {xfe_pow} {&st(&v_br)}
+                {&ld(&v_ak)} x_invert {&st(&v_aik)}
+                {&ld(&v_psi)} {&xx_pow_k} dup 2 dup 2 dup 2 {&st(&v_bik)}
+                x_invert {&st(&v_bk)}
+                {&ld(&v_psi)} {&ld(&v_alpha)} xx_mul push -1 xb_mul push 1 add
+                x_invert {&st(&v_ipak)}
+                {&ld(&v_pnz)} push {k} xb_mul {&st(&v_pnzk)}
+                {&ld(&v_alpha)} {&ld(&v_tab)} call {tables}
+                {&ld(&v_beta)} pick 3 call {tables}
+                pop 2
+
                 push 0 push 0 push 0 {&st(&v_w)}
-                {&ld(&v_call)} addi 10 read_mem 3 pop 1
-                {&ld(&v_call)} addi 7 read_mem 3 pop 1
-                {&field_of(&v_call, 4)}
                 {&field_of(&v_call, 1)} {&field_of(&v_call, 0)} push {RECORD} mul add
                 {&field_of(&v_call, 1)}
                 {&field_of(&v_call, 2)}
                 {&field_of(&v_call, 3)}
                 call {quotiented_leaf_loop}
-                pop 5 pop 5 pop 1
+                pop 4
 
                 // SW, over the roots of the leaves
                 {&ld(&v_gk)}
@@ -1417,27 +1445,95 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 {&st(&v_sw)} pop 5
                 return
 
+        );
+        let part_5b = triton_asm!(
+            // _ r [t] *T -> _ r *T', T' = T + 6k: write L_t and H_t, with
+            // L_t[m] = t^m for m < k - r and 0 otherwise, and H_t[m] = t^m - L_t[m]
+            {tables}:
+                push 0 push 0 push 1
+                {&table_steps}
+                pop 3 addi {6 * k} place 3 pop 3
+                return
+
+            // A leaf with values g_j at z_j = x·ω^j, y = x^k, and hinted
+            // coefficients Q_m of the polynomial Q of degree less than k with
+            // Q(z_j) = q_j, the quotient values. With e = ℓk + r the exponent
+            // of the degree correction, K = ψ^e y^ℓ, and, for t ∈ {α, β},
+            // κ_t = K t^r and P^lo_t, P^hi_t the parts of Q(t) over m < k - r
+            // and m ≥ k - r,
+            //
+            //   h(t) = (1 - κ_t) P^lo_t + (1 - κ_t y t^-k) P^hi_t
+            //
+            // is the value at t of Q·(1 - K X^r) mod (X^k - y), whose values at
+            // the z_j are q_j (1 - (ψ z_j)^e). The fold at α of the degree-
+            // corrected values q_j (1 - (ψ z_j)^e)/(1 - ψ z_j) is
+            //
+            //   c F = (h(α) - λ h(β))/(1 - ψα),  λ = (α^k - y)/(β^k - y),
+            //
+            // by partial fractions in z_j. The leaf adds to W
+            //
+            //   Σ_j g_j/(γ - z_j) - Z·k/(γ^k - y)·(y Σ_(m≥1) Q_m γ^(m-1) + Q_0 γ^(k-1)),
+            //
+            // where the second part is -Z Σ_j q_j/(γ - z_j) in barycentric form.
+            // _ *end *rec *f *q
             {quotiented_leaf_loop}:
                 dup 3 dup 3 eq skiz return
-                dup 0 dup 3 read_mem 1 pop 1
-                // _ [ak] [alpha] ωi *end *rec *f *q *q x
-                {&fold_dc(7)}
-                // _ [ak] [alpha] ωi *end *rec *f *q [F]
-                {&answer(5, 11)}
-                // _ [ak] [alpha] ωi *end *rec *f *q
-                {&ld(&v_gamma)} {&ld(&v_pnz)}
-                dup 10
-                dup 7 addi {leaf_words - 1}
-                dup 9 addi {leaf_words - 1}
-                dup 11 read_mem 1 pop 1 dup 3 mul
+                dup 2 addi 1 read_mem 1 pop 1
+                {&ld(&v_kq)} dup 1 pow
+                {&ld(&v_pp)} pick 3 xb_mul
+                dup 2 dup 2 dup 2 {&ld(&v_ar)} xx_mul
+                pick 5 pick 5 pick 5 {&ld(&v_br)} xx_mul
+                // _ … *q y [κα] [κβ]
+                dup 2 dup 2 dup 2 {&ld(&v_bik)} dup 12 xb_mul xx_mul
+                push -1 xb_mul push 1 add
+                pick 5 pick 5 pick 5 push -1 xb_mul push 1 add
+                // _ … *q y [κα] [1 - κβ y β^-k] [1 - κβ]
+                push 0 push 0 push 0 dup 13 {&ld(&v_tab)} addi {6 * k}
+                {&dot} pop 2 xx_mul
+                push 0 push 0 push 0 dup 13 {&ld(&v_tab)} addi {9 * k}
+                {&dot} pop 2
+                pick 8 pick 8 pick 8 xx_mul xx_add
+                // _ … *q y [κα] [h(β)]
+                {&ld(&v_bk)} dup 9 push -1 mul add x_invert
+                {&ld(&v_ak)} dup 12 push -1 mul add xx_mul
+                xx_mul push -1 xb_mul
+                // _ … *q y [κα] [-λ h(β)]
+                dup 5 dup 5 dup 5 {&ld(&v_aik)} dup 12 xb_mul xx_mul
+                push -1 xb_mul push 1 add
+                pick 8 pick 8 pick 8 push -1 xb_mul push 1 add
+                push 0 push 0 push 0 dup 13 {&ld(&v_tab)}
+                {&dot} pop 2 xx_mul
+                push 0 push 0 push 0 dup 13 {&ld(&v_tab)} addi {3 * k}
+                {&dot} pop 2
+                pick 8 pick 8 pick 8 xx_mul xx_add xx_add
+                // _ … *q y [h(α) - λ h(β)]
+                {&ld(&v_ipak)} xx_mul
+                // store b = A(γ) - c F at *rec + 2
+                push -1 xb_mul {&ld(&v_ag)} xx_add
+                dup 6 addi 2 write_mem 3 pop 1
+                // _ *end *rec *f *q y
+                {&ld(&v_gamma)} {&ld(&v_oi)}
+                dup 6 addi {leaf_words - 1}
+                dup 8 read_mem 1 pop 1 dup 2 mul push -1 mul
                 push 0 push 0 push 0
                 {&w_steps}
-                place 12 place 12 place 12 pop 5 pop 5
+                place 8 place 8 place 8 pop 5 pop 1
+                // _ *end *rec *f *q y [W_g]
+                push 0 push 0 push 0 dup 7 {&ld(&v_tab)} addi {12 * k}
+                {&dot} pop 2
+                dup 6 xb_mul
+                dup 7 addi 2 read_mem 3 pop 1
+                {&ld(&v_g1)} xx_mul xx_add
+                {&ld(&v_gk)} dup 9 push -1 mul add x_invert xx_mul
+                {&ld(&v_pnzk)} xx_mul xx_add
                 {&ld(&v_w)} xx_add {&st(&v_w)}
+                pop 1
                 addi {leaf_words} pick 1 addi {leaf_stride} place 1
                 pick 2 addi {RECORD} place 2
                 recurse
 
+        );
+        let part_5c = triton_asm!(
             // _ [γ^k] *end *rec [SW]
             {sw_loop}:
                 dup 4 dup 4 eq skiz return
@@ -1545,7 +1641,10 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 recurse_or_return
         );
 
-        [part_0, part_1, part_2, part_4, part_5, part_6].concat()
+        [
+            part_0, part_1, part_2, part_4, part_5, part_5b, part_5c, part_6,
+        ]
+        .concat()
     }
 }
 

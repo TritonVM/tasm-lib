@@ -203,7 +203,7 @@ values that the prover controls. The table names what binds each.
 | The authentication paths | `digests` | The comparison of the computed root with the committed root: `assert_vector` with error 693 in `merkle_leaf_loop` of `StirVerify`, for S5; `assert_vector` with error 40 in `VerifyTableRows`, for C15. |
 | The map of the proof hints | `ram`, page 0 | 690 and 682, below. |
 | The folded indices in the stream of the proof hints | `ram`, page 0 | 690 and 682, below. |
-| The quotient values and polynomials in the stream of the proof hints | `ram`, page 0 | The checks at a random point γ below: error 689 for full rounds, 686 for the final round. |
+| The interpolants of the quotient values, and the polynomials, in the stream of the proof hints | `ram`, page 0 | The checks at a random point γ below: error 689 for full rounds, 686 for the final round. |
 | Up to 9 words after the stream | `ram`, page 0 | Nothing: they enter only γ. |
 
 Section [Open Items](#open-items), item 4, concerns the cells of `ram` outside
@@ -247,9 +247,13 @@ The stream holds, in order, per round i = 1, …, M + 1, with L = |Lᵢ₋₁| /
 
 - the distinct folded indices u₀, u₁, … of the round's queries, in order of
   first occurrence, one per revealed leaf;
-- for i ≥ 2: for every point w ∈ Wᵢ₋₁ in order of the leaves, a value q_w,
-  which should be (g(w) − Aᵢ₋₁(w)) / Zᵢ₋₁(w), where g(w) is the revealed value
-  of vᵢ₋₁ at w;
+- for i ≥ 2: for every leaf whose points lie in Wᵢ₋₁, in order of the
+  leaves, the 𝗄 coefficients J₀, …, J_(𝗄−1) of a polynomial J of degree less
+  than 𝗄, the *quotient interpolant of the leaf*. For a point w of the leaf,
+  q_w denotes J(w), for the J of that leaf. The value q_w should be
+  (g(w) − Aᵢ₋₁(w)) / Zᵢ₋₁(w), where g(w) is
+  the revealed value of vᵢ₋₁ at w. The 𝗄 points of a leaf are distinct, so the
+  coefficients determine the values q_w and the values the coefficients;
 - for i ≤ M: the nᵢ coefficients of Aᵢ, then the nᵢ coefficients of the
   polynomial Mᵢ below;
 - for i = M + 1: the coefficients of H = Σ (P − P(p)) / (X − p) over p ∈ G,
@@ -293,7 +297,12 @@ Tip5, and squeezes; γ ∈ 𝔼 is three words of the result. Then it checks:
   Here Aᵢ(γ) and Mᵢ(γ) come from the coefficients in the stream, by Horner's
   rule, and Zᵢ(γ) = ∏(γ − p) over p ∈ Gᵢ from the points of Gᵢ. V₁ computes
   the sum over w as Aᵢ(γ) · Σ_x 𝗄γ^(𝗄−1) / (γ^𝗄 − x^𝗄) over the roots x of the
-  leaves, plus Σ (q_w Zᵢ(γ) − g(w)) / (γ − w).
+  leaves, plus Σ (q_w Zᵢ(γ) − g(w)) / (γ − w). For the q_w of a leaf with
+  root x, it uses the barycentric form for the 𝗄 points w with w^𝗄 = x^𝗄:
+  Σ q_w / (γ − w) = 𝗄 / (γ^𝗄 − x^𝗄) · (x^𝗄 Σ_(m≥1) J_m γ^(m−1) + J₀ γ^(𝗄−1)),
+  for the J of that leaf, if γ^𝗄 ≠ x^𝗄. Proof: (γ^𝗄 − x^𝗄)/(γ − w) =
+  Σ_(m′<𝗄) γ^(𝗄−1−m′) w^(m′), and for 0 ≤ m + m′ < 2𝗄, the sum of w^(m+m′)
+  over the 𝗄 points is 𝗄 if m + m′ = 0, 𝗄x^𝗄 if m + m′ = 𝗄, and 0 otherwise.
 - For the final round (686): Σ (P(γ) − a(p)) / (γ − p) over p ∈ G = H(γ),
   where a(p) is the value that V₁ folded at p.
 
@@ -499,13 +508,41 @@ be the folding challenge of the round, zᵢ₋₁ in section
   w by the quotient (g − Aᵢ₋₁(w)) / Zᵢ₋₁(w), and multiplies it by the degree
   correction (1 − (ψw)^e) / (1 − ψw), with e = nᵢ₋₁ + 1 and ψ the challenge
   ψᵢ₋₁, or by e if ψw = 1, as in `subsequent_in_domain_answers`. V₁ reads the
-  quotient q_w from the proof hints instead; 689 binds it. In `fold_dc`, it
-  computes c · Σ q_wⱼ (1 − cⱼ) ω'ʲ / ((a − ω'ʲ)(1 − s ω'ʲ)), with a = z / x,
-  s = ψx and cⱼ = (ψ wⱼ)^e. This is the barycentric formula above, applied to
-  the corrected values, since wⱼ / (z − wⱼ) = ω'ʲ / (a − ω'ʲ) and
-  (1 − (ψwⱼ)^e) / (1 − ψwⱼ) = (1 − cⱼ) / (1 − s ω'ʲ). The powers ω'ʲ are
-  constants of the code, and cⱼ₋₁ = cⱼ · ω'^(−e). The formula divides by
-  a − ω'ʲ and by 1 − s ω'ʲ (item 5).
+  quotient q_w = J(w) from the proof hints instead; 689 binds it. In
+  `quotiented_leaf_loop`, with ξ = x^𝗄, e = ℓ𝗄 + r for 0 ≤ r < 𝗄,
+  θ = ψ^e ξ^ℓ and ρ = 1/ψ, let U be the remainder of J · (1 − θX^r) modulo
+  X^𝗄 − ξ. V₁ computes U at z and at ρ, as
+
+  ```text
+  U(X) = (1 − θX^r) Σ_(m<𝗄−r) J_m X^m
+       + (1 − θX^r ξ X^(−𝗄)) Σ_(m≥𝗄−r) J_m X^m,
+  ```
+
+  and then (U(z) − λ U(ρ)) / (1 − ψz) with λ = (z^𝗄 − ξ) / (ρ^𝗄 − ξ). (The
+  code calls z, ρ, J, ξ and U the names α, β, Q, y and h.) Proof that this is
+  the fold of the corrected values, when z ≠ 0, ψ ≠ 0 and ψwⱼ ≠ 1 for all j
+  (V₁ divides by z and by ψ below; the wⱼ are the 𝗄
+  roots of X^𝗄 − ξ, so ψwⱼ = 1 for some j if and only if ρ^𝗄 = ξ; V₁ divides
+  by ρ^𝗄 − ξ, so it then crashes; item 5): multiplying X^m by X^r reduces to
+  ξX^(m+r−𝗄) for m ≥ 𝗄 − r, which gives the formula for U(X), X ≠ 0; U has
+  degree less than 𝗄. At the points wⱼ, wⱼ^𝗄 = ξ gives wⱼ^e = ξ^ℓ wⱼ^r, so
+  U(wⱼ) = q_wⱼ (1 − (ψwⱼ)^e). As rational functions, the barycentric
+  formula gives U(X) = (X^𝗄 − ξ)/(𝗄ξ) · Σ U(wⱼ) wⱼ / (X − wⱼ). For z ∉ {wⱼ}, the fold
+  is c · Σ U(wⱼ) wⱼ / ((z − wⱼ)(1 − ψwⱼ)), with c = (z^𝗄 − ξ)/(𝗄ξ). Since
+  1 − ψwⱼ = ψ(ρ − wⱼ) and ψ(ρ − z) = 1 − ψz,
+
+  ```text
+  1 / ((z − wⱼ)(1 − ψwⱼ)) = (1/(z − wⱼ) − 1/(ρ − wⱼ)) / (1 − ψz),
+  ```
+
+  so the fold is (U(z) − λ U(ρ)) / (1 − ψz). Both sides are polynomials in
+  z of degree less than 𝗄: the fold is the interpolant of the corrected
+  values, and U(z) − λ U(ρ) has degree at most 𝗄 in z, since λ has degree 𝗄
+  in z, and vanishes at z = ρ. They agree for all
+  z ∉ {wⱼ} ∪ {ρ}, so they agree at every z ≠ ρ, which is every z with
+  1 − ψz ≠ 0. The code computes z^(−𝗄), ρ,
+  ρ^𝗄 and 1/(1 − ψz), so it divides by z, by ψ, by 1 − ψz, and by
+  ρ^𝗄 − ξ, which is 0 if and only if ψwⱼ = 1 for some j, as above (item 5).
 - The quotient set is the in-domain points first, in order of the leaves,
   then the out-of-domain points that differ from all previous points, as
   `unique_by` keeps them. A point repeated among the queries has one leaf and
@@ -647,7 +684,8 @@ of 689 and 686 at every point. They lie in page 0 and pass 691, and their
 length is at most the bound that `DeriveStirFromStark` writes.
 
 The identities and the folds divide, where the Rust verifier does not, by z −
-wⱼ, by 1 − ψwⱼ, by γ − p for p ∈ Gᵢ ∪ Wᵢ ∪ G, by γ^𝗄 − x^𝗄 for the roots x of
+wⱼ in the first round, by z, ψ, 1 − ψz and ρ^𝗄 − ξ in later rounds, by
+γ − p for p ∈ Gᵢ ∪ Wᵢ ∪ G, by γ^𝗄 − x^𝗄 for the roots x of
 the leaves, and by γ. `x_invert` crashes on 0 there (item 5). Outside these
 events, V₁ halts.
 
@@ -709,13 +747,15 @@ V₁ halts on (c, π) only if π passes these as well:
    naming the check that binds each.
 5. **Completeness up to bad challenges.** V₁ rejects an honest proof if it
    divides by zero where the Rust verifier does not (section
-   [Proof of Agreement](#proof-of-agreement)): if the folding challenge zᵢ₋₁
-   of round i is a point of Lᵢ₋₁, if ψᵢ w = 1 for a point w of Lᵢ, or if γ lies
-   in Gᵢ ∪ Wᵢ ∪ G or is 0. The Rust verifier interpolates instead, uses the
-   value e of the degree correction at ψw = 1, and does not compute γ. For a
+   [Proof of Agreement](#proof-of-agreement)): if the folding challenge z₀
+   of round 1 is a point of L₀; if, for some 1 ≤ i ≤ M, zᵢ = 0, ψᵢ = 0,
+   ψᵢ zᵢ = 1, or ψᵢ w = 1 for a point w of Lᵢ; or if γ lies in
+   Gᵢ ∪ Wᵢ ∪ G or is 0. The Rust verifier interpolates instead, uses the
+   value e of the degree correction at ψw = 1, divides by none of zᵢ, ψᵢ
+   and 1 − ψᵢzᵢ, and does not compute γ. For a
    proof chosen independently of Tip5, this happens with probability at most
-   (Σᵢ |Lᵢ| + Σᵢ |Lᵢ| + 2¹⁴) / |𝔼| < 2⁻¹⁵⁸, since the domains halve from one
-   round to the next and Σᵢ |Lᵢ| < 2 |D| ≤ 2³². A prover who wants a proof that
+   (|L₀| + Σ_(i=1..M) |Lᵢ| + 3M + 2¹⁴) / |𝔼| < 2⁻¹⁵⁸, since the domains halve from one
+   round to the next and |L₀| + Σ_(i=1..M) |Lᵢ| < 2 |D| ≤ 2³². A prover who wants a proof that
    only V₁ rejects can grind for one, but cannot make V₁ accept more.
    Accepted: this probability is a completeness error of V₁.
 6. **Soundness up to a bad out-of-domain point.** If an out-of-domain point
