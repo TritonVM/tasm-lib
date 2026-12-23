@@ -929,3 +929,107 @@ impl BasicSnippet for ObligationRounds {
         .concat()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use triton_vm::error::VerificationError;
+    use triton_vm::isa::error::InstructionError;
+    use triton_vm::low_degree_test::LowDegreeTest;
+    use triton_vm::obligation::Obligation;
+    use triton_vm::proof_stream::ProofStream;
+
+    use super::*;
+    use crate::empty_stack;
+    use crate::test_prelude::test;
+
+    /// The error ID of the plan of the tasm verifier and the error of the Rust
+    /// plan, as an error ID, for a claim with `obligations`.
+    fn plan_errors(obligations: &[Obligation]) -> (Option<i128>, Option<i128>) {
+        let stark = Stark::default();
+        let stir = stir::stir_for(&stark, 10);
+        let rust = match stark.verify_obligation_rounds(obligations, &mut ProofStream::new(), &stir)
+        {
+            Err(VerificationError::MalformedObligation(_)) => Some(710),
+            Err(VerificationError::UnsupportedObligation(_)) => Some(711),
+            _ => None,
+        };
+
+        let snippet = ObligationRounds {
+            stark,
+            flag: bfe!(1_u64 << 40),
+        };
+        let mut library = Library::new();
+        let entrypoint = library.import(Box::new(snippet));
+        let (claim, params) = (bfe!(1_u64 << 32), bfe!(1_u64 << 31));
+        let code = triton_asm!(
+            push {claim} call {snippet.store_claim_label()}
+            push 0 push {params} call {entrypoint}
+            halt
+            {&library.all_imports()}
+        );
+        let mut ram = std::collections::HashMap::new();
+        let encoding = obligations.to_vec().encode();
+        let field = [vec![bfe!(encoding.len() as u64)], encoding].concat();
+        for (i, &word) in field.iter().enumerate() {
+            ram.insert(claim + bfe!(i as u64), word);
+        }
+        let domain = stir.initial_domain();
+        ram.insert(
+            params + bfe!(stir::param::DOMAIN_LENGTH as u64),
+            bfe!(domain.len() as u64),
+        );
+        ram.insert(
+            params + bfe!(stir::param::DOMAIN_OFFSET as u64),
+            domain.offset(),
+        );
+        let mut vm_state = VMState::new(
+            Program::new(&code),
+            PublicInput::default(),
+            NonDeterminism::default().with_ram(ram),
+        );
+        vm_state.op_stack.stack = empty_stack();
+        let tasm = match vm_state.run() {
+            Err(InstructionError::AssertionFailed(assertion)) => assertion.id,
+            _ => None,
+        };
+        (tasm, rust)
+    }
+
+    #[macro_rules_attr::apply(test)]
+    fn plans_reject_the_same_claims_with_the_same_errors() {
+        let stark = Stark::default();
+        let degree_bound = stark.ldt_degree_bound(&stir::stir_for(&stark, 10));
+        let base = Obligation {
+            root: Digest::default(),
+            domain_offset: bfe!(1),
+            log2_domain_length: 12,
+            degree_bound: 300,
+            width: 2,
+            points: vec![xfe!([3, 1, 4])],
+            values: vec![xfe!(1), xfe!(5)],
+        };
+        let constants = Obligation {
+            degree_bound: 2,
+            ..base.clone()
+        };
+        let meets_ldt_domain = Obligation {
+            domain_offset: bfe!(7),
+            ..base.clone()
+        };
+        let too_high = Obligation {
+            log2_domain_length: 20,
+            degree_bound: degree_bound as u32 + 2,
+            ..base.clone()
+        };
+        let cases = [
+            (vec![constants.clone()], 710),
+            (vec![meets_ldt_domain.clone()], 711),
+            (vec![too_high], 711),
+            (vec![meets_ldt_domain, constants], 711),
+            (vec![base; MAX_NUM_OBLIGATIONS + 1], 711),
+        ];
+        for (obligations, error_id) in cases {
+            assert_eq!((Some(error_id), Some(error_id)), plan_errors(&obligations));
+        }
+    }
+}
