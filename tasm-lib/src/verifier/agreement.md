@@ -744,7 +744,8 @@ Each tasm check of section [The Checks](#the-checks) tests the same equation as
 the Rust check it is listed with, so it passes when the Rust check passes. The
 tasm checks also use instructions that crash on operands of 2³² or more:
 `div_mod`, `lt`, `log_2_floor`, `pow`, `split`, `and` and `merkle_step`. Their
-operands are at most |D|, a node index below 2 · |D|, the size of a quotient
+operands are at most |D|, a node index below 2 · |D|, the length |L| ≤ 2³¹ of
+the domain of an obligation or a node index below 2 · |L|, the size of a quotient
 set, the exponent nᵢ + 1, or a position of the map below the number of leaves,
 and |D| ≤ 2³¹ by the bound on |D|.
 
