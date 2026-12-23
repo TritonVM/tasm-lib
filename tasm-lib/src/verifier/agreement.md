@@ -638,7 +638,11 @@ before it is read: the variables and tables in static memory, and the columns,
 the plan and the arrays in a page from `DynMalloc` (see item 4).
 
 **The plan.** For each obligation, both verifiers compute the same
-classification and parameters. The Rust verifier computes the numbers of
+classification and parameters. An obligation is direct if |L| = |D| and
+d − m ≤ d_y. Both relabel each obligation (chapter Obligation Soundness):
+the Rust verifier with `Obligation::relabeled`, the tasm verifier with the
+factor ρ, which `load_obligation` computes as o_D/o for a direct obligation
+and 1/o otherwise, and by which `combined_pairs` multiplies each point. The Rust verifier computes the numbers of
 queries and of out-of-domain points of an obligation round with f64, in
 `num_in_domain_queries` and `num_ood_queries`. `ObligationRounds` reads them
 from tables. It computes the tables at compile time with
@@ -664,7 +668,8 @@ because 1 = Z(x)·Σᵢ wᵢ/(x − xᵢ) and Ansₗ(x) = Z(x)·Σᵢ wᵢvᵢ,�
 verifiers compute the factor of the degree correction as
 (1 − (ψx)^e)/(1 − ψx), and as e if ψx = 1.
 
-**The queries.** Let q be a queried index of L, with x = o·ω^q. Both
+**The queries.** Let q be a queried index of L, with x = ω^q on L relabeled
+to offset 1. Both
 verifiers compute the obligation's quotient value at x from the row at leaf
 q, as in the paragraph above. This value and x form a pair of the word g of
 the round. The Rust verifier authenticates the rows in the round; the tasm
@@ -683,7 +688,7 @@ against the same root, so they reject the same proofs.
 | # | Rust panic | tasm |
 | :--- | :--- | :--- |
 | P6 | The word g of a round has repeated points among its out-of-domain points and queries, in `Polynomial::lagrange_interpolate`, in `QuotientBatch::new`. For obligations, O1 excludes this. | `weights`: a product is 0, and `x_invert` crashes. |
-| P7 | A point of a column equals the point x of D or L at which it is evaluated, in the division by Z(x). | `term_loop`: `x_invert` crashes. For obligations, O1 excludes this. For the word g of a round, O2 makes L and D disjoint, so only an out-of-domain point of the round can lie in D. |
+| P7 | A point of a column equals the point x of D or L at which it is evaluated, in the division by Z(x). | `term_loop`: `x_invert` crashes. For obligations, O1 excludes this. For the word g of a round, relabeling makes L and D disjoint, so only an out-of-domain point of the round can lie in D. |
 
 The node indices of the trees are below 2³², as `merkle_step` requires:
 |L| ≤ 2³¹ by `MAX_LOG2_DOMAIN_LENGTH`, and |D| ≤ 2³¹. The other operands of

@@ -213,6 +213,7 @@ impl BasicSnippet for ObligationRounds {
         let v_d = var(1);
         let v_log = var(1);
         let v_o = var(1);
+        let v_rho = var(1);
         let v_q = var(1);
         let v_b = var(1);
         let v_nq = var(1);
@@ -395,10 +396,9 @@ impl BasicSnippet for ObligationRounds {
                 call {label("points_loop")}
                 pop 2
 
-                // direct: L = D and d - m ≤ d_y
+                // direct: |L| = |D| and d - m ≤ d_y; relabeling puts it on D
                 {&ld(&v_d)} {&ld(&v_m)} push -1 mul add {&st(&v_q)}
                 {&ld(&v_log)} {&ld(&v_log2d)} eq
-                {&ld(&v_o)} {&ld(&v_doff)} eq mul
                 {&ld(&v_q)} {&ld(&v_dy)} lt push 0 eq mul
                 push 1 swap 1
                 skiz call {label("plan_direct")}
@@ -432,15 +432,6 @@ impl BasicSnippet for ObligationRounds {
                 // B = d - m
                 {&ld(&v_q)} {&st(&v_b)}
 
-                // L and D are disjoint: (o/o_D)^(2^max(log2|L|, log2|D|)) ≠ 1
-                {&ld(&v_log)} {&ld(&v_log2d)} lt
-                {&ld(&v_log)} {&ld(&v_log2d)} push -1 mul add mul
-                {&ld(&v_log2d)} add
-                addi -1 push 2 pow
-                {&ld(&v_o)} {&ld(&v_doff)} invert mul
-                pow dup 0 mul
-                push 1 eq push 0 eq assert error_id {unsupported}
-
                 // B ≤ d_y
                 {&ld(&v_b)} {&ld(&v_dy)} lt push 0 eq assert error_id {unsupported}
 
@@ -470,6 +461,10 @@ impl BasicSnippet for ObligationRounds {
             {&ld(&v_entry)} addi {plan::POINTER} read_mem 1 pop 1 {&st(&v_p)}
             {&load_fields}
             {&ld(&v_d)} {&ld(&v_m)} push -1 mul add {&st(&v_q)}
+            // relabeling: ρ = o_D/o if direct (kind 0), 1/o otherwise
+            {&ld(&v_entry)} addi {plan::KIND} read_mem 1 pop 1
+            push 1 {&ld(&v_doff)} push -1 mul add mul {&ld(&v_doff)} add
+            {&ld(&v_o)} invert mul {&st(&v_rho)}
         );
         // _ → _, a new column at v_col
         let new_column = triton_asm!(
@@ -617,11 +612,12 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_n)} addi 1 {&st(&v_n)}
                 recurse
 
-            // Per distinct query q: add the pair (x, f(x)) with x = o·ω^q.
+            // Per distinct query q: add the pair (x, f(x)) with x = ω^q, on L
+            // relabeled to offset 1.
             {label("query_loop")}:
                 {&ld(&v_n)} {&ld(&v_nu)} eq skiz return
                 {&ld(&v_u)} {&ld(&v_n)} add addi 1 read_mem 1 pop 1 {&st(&v_r)}
-                {&ld(&v_r)} {&ld(&v_omega)} pow {&ld(&v_o)} mul {&st(&v_xi_pt)}
+                {&ld(&v_r)} {&ld(&v_omega)} pow {&st(&v_xi_pt)}
                 push {scratch_col.write_address()} {&ld(&v_xi_pt)}
                 {&ld(&v_vals)} addi 1 {&ld(&v_n)} {&ld(&v_width)} mul push 3 mul add
                 {&ld(&v_width)}
@@ -880,6 +876,7 @@ impl BasicSnippet for ObligationRounds {
                 call {label("combine")}
                 {&ld(&v_pairs)} {&ld(&v_pi)} push 6 mul add {&write_xfe}
                 {&ld(&v_pp)} addi 2 {&ld(&v_pi)} push 3 mul add {&read_xfe}
+                {&ld(&v_rho)} xb_mul
                 {&ld(&v_pairs)} {&ld(&v_pi)} push 6 mul add addi 3 {&write_xfe}
                 {&ld(&v_pi)} addi 1 {&st(&v_pi)}
                 recurse
@@ -1012,10 +1009,6 @@ mod tests {
             degree_bound: 2,
             ..base.clone()
         };
-        let meets_ldt_domain = Obligation {
-            domain_offset: bfe!(7),
-            ..base.clone()
-        };
         let too_high = Obligation {
             log2_domain_length: 20,
             degree_bound: degree_bound as u32 + 2,
@@ -1023,9 +1016,8 @@ mod tests {
         };
         let cases = [
             (vec![constants.clone()], 710),
-            (vec![meets_ldt_domain.clone()], 711),
-            (vec![too_high], 711),
-            (vec![meets_ldt_domain, constants], 711),
+            (vec![too_high.clone()], 711),
+            (vec![too_high, constants], 711),
             (vec![base; MAX_NUM_OBLIGATIONS + 1], 711),
         ];
         for (obligations, error_id) in cases {

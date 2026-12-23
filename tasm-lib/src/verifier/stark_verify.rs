@@ -1785,7 +1785,8 @@ pub mod tests {
         // depend on the values
         let mut witnesses = vec![
             witness(bfe!(1), 0, 0, 2, 2),
-            witness(bfe!(1), 12, 1 << 9, 3, 4),
+            // inside D until relabeling moves it
+            witness(BFieldElement::generator(), 12, 1 << 9, 3, 4),
             witness(bfe!(1), 12, 300, 1, 1),
         ];
         let dummies = witnesses
@@ -1807,13 +1808,8 @@ pub mod tests {
         let ldt = stark.ldt(aet.padded_height()).unwrap();
         let domain = ldt.initial_domain();
         let ldt_degree_bound = stark.ldt_degree_bound(&*ldt);
-        witnesses[0] = witness(
-            domain.offset(),
-            domain.len().ilog2(),
-            ldt_degree_bound,
-            2,
-            2,
-        );
+        // another offset than that of D: relabeling puts it on D
+        witnesses[0] = witness(bfe!(3), domain.len().ilog2(), ldt_degree_bound, 2, 2);
 
         let degree_bounds = [ldt_degree_bound, 1 << 9, 300];
         let obligations = witnesses
