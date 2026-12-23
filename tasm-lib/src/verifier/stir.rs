@@ -40,7 +40,7 @@ use crate::verifier::sample_outside_base_field::SampleScalarOutsideBaseField;
 use crate::verifier::vm_proof_iter::dequeue_next_as::DequeueNextAs;
 
 /// The smallest log₂ of the padded height that the verifier accepts.
-pub const MIN_LOG2_PADDED_HEIGHT: u32 = 8;
+pub const MIN_LOG2_PADDED_HEIGHT: u32 = triton_vm::stark::MIN_LOG2_PADDED_HEIGHT;
 
 /// The largest log₂ of the padded height that the verifier accepts. Equals
 /// `triton_vm::stark::MAX_LOG2_PADDED_HEIGHT`, which is not public.

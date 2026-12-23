@@ -34,6 +34,8 @@
 
 use triton_vm::obligation::MAX_LOG2_DOMAIN_LENGTH;
 use triton_vm::obligation::MAX_NUM_OBLIGATIONS;
+use triton_vm::obligation::MAX_OBLIGATION_ITEM_LEN;
+use triton_vm::obligation::MAX_OBLIGATIONS_PROOF_LEN;
 use triton_vm::prelude::*;
 use triton_vm::proof_item::ProofItemVariant;
 use twenty_first::math::traits::PrimitiveRootOfUnity;
@@ -196,6 +198,8 @@ impl BasicSnippet for ObligationRounds {
         let v_log2d = var(1);
         let v_doff = var(1);
         let v_dy = var(1);
+        let v_t0 = var(1);
+        let v_proof_len = var(1);
         let v_numq = var(1);
         let v_cursor = var(1);
         let v_frev = var(1);
@@ -277,6 +281,10 @@ impl BasicSnippet for ObligationRounds {
         // _ → _ *field, of the column at v_col
         let col_field = |field: usize| triton_asm!({&ld(&v_col)} addi {field});
         let neg_xfe = triton_asm!(push -1 xb_mul);
+        // _ [x] → _ b, with b = 1 if x ≠ 0
+        let xfe_nonzero = triton_asm!(
+            push 0 eq swap 1 push 0 eq mul swap 1 push 0 eq mul push 0 eq
+        );
 
         let ldt_domain_length = stir::param::DOMAIN_LENGTH;
         let ldt_domain_offset = stir::param::DOMAIN_OFFSET;
@@ -342,6 +350,9 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_dlen)} log_2_floor {&st(&v_log2d)}
                 {&ld(&v_fri)} addi {ldt_domain_offset} read_mem 1 pop 1 {&st(&v_doff)}
                 {&ld(&v_dlen)} push {inverse_expansion} mul {&st(&v_dy)}
+                {&ld(&v_fri)} addi {stir::param::NUM_FIRST_ROUND_QUERIES} read_mem 1 pop 1
+                {&st(&v_t0)}
+                push 0 {&st(&v_proof_len)}
                 {&write_table(&self.num_queries_table(), &t_queries)}
                 {&write_table(&self.num_ood_points_table(), &t_ood)}
                 return
@@ -387,7 +398,8 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_m)} push 0 eq push 0 eq assert error_id {malformed}
                 {&ld(&v_d)} {&ld(&v_m)} addi 1 lt assert error_id {malformed}
 
-                // c·m values: div_mod crashes if c = 0
+                // c ≥ 1 and c·m values
+                {&ld(&v_width)} push 0 eq push 0 eq assert error_id {malformed}
                 {&ld(&v_width)} {&ld(&v_nv)} div_mod
                 push 0 eq assert error_id {malformed}
                 {&ld(&v_m)} eq assert error_id {malformed}
@@ -419,7 +431,7 @@ impl BasicSnippet for ObligationRounds {
                 call {xfe_pow}
                 dup 2 dup 2 dup 2 xx_mul
                 {&ld(&v_ol)} push -1 mul add
-                x_invert pop 3
+                {&xfe_nonzero} assert error_id {malformed}
                 addi 3 swap 1 addi -1 swap 1
                 recurse
 
@@ -427,7 +439,27 @@ impl BasicSnippet for ObligationRounds {
                 pop 1
                 push 0 {&ld(&v_entry)} addi {plan::KIND} write_mem 1 pop 1
                 {&ld(&v_ndirect)} addi 1 {&st(&v_ndirect)}
+                push 0 push 0 call {label("fits")}
                 push 0
+                return
+
+            // _ t s → _: the bound `obligation_proof_len` on the words of the
+            // obligation's items is below MAX_OBLIGATION_ITEM_LEN, and the sum
+            // of the bounds so far at most MAX_OBLIGATIONS_PROOF_LEN. All
+            // values are below 2^46, so no arithmetic wraps.
+            {label("fits")}:
+                push 3 mul
+                dup 1 {&ld(&v_t0)} add {&ld(&v_width)} mul push 3 mul add
+                {&ld(&v_t0)} push 3 mul add
+                swap 1 {&ld(&v_log)} mul
+                {&ld(&v_t0)} {&ld(&v_log2d)} mul push 2 mul add addi 1
+                push {Digest::LEN} mul add
+                addi 36
+                dup 0 split push {MAX_OBLIGATION_ITEM_LEN} swap 1 lt
+                swap 1 push 0 eq mul assert error_id {unsupported}
+                {&ld(&v_proof_len)} add dup 0 {&st(&v_proof_len)}
+                split push {MAX_OBLIGATIONS_PROOF_LEN + 1} swap 1 lt
+                swap 1 push 0 eq mul assert error_id {unsupported}
                 return
 
             {label("plan_round")}:
@@ -452,6 +484,8 @@ impl BasicSnippet for ObligationRounds {
                 // the queries fit into L, and the points into B
                 {&ld(&v_nq)} {&ld(&v_log)} push 2 pow lt push 0 eq assert error_id {unsupported}
                 {&ld(&v_b)} {&ld(&v_nq)} {&ld(&v_nood)} add lt assert error_id {unsupported}
+
+                {&ld(&v_nq)} {&ld(&v_nood)} call {label("fits")}
 
                 push 1 {&ld(&v_entry)} addi {plan::KIND} write_mem 1 pop 1
                 {&ld(&v_nround)} addi 1 {&st(&v_nround)}
@@ -898,6 +932,8 @@ impl BasicSnippet for ObligationRounds {
                 push 0 push 0 push 1
                 push 0 {&st(&v_wl)}
                 call {label("weights_inner")}
+                // the points are distinct (well formed)
+                dup 2 dup 2 dup 2 {&xfe_nonzero} assert error_id {malformed}
                 x_invert
                 {&ld(&v_wout)} {&ld(&v_wi)} push 3 mul add {&write_xfe}
                 {&ld(&v_wi)} addi 1 {&st(&v_wi)}
@@ -936,6 +972,7 @@ mod tests {
     use triton_vm::low_degree_test::LowDegreeTest;
     use triton_vm::obligation::Obligation;
     use triton_vm::proof_stream::ProofStream;
+    use twenty_first::util_types::sponge::Sponge;
 
     use super::*;
     use crate::empty_stack;
@@ -959,7 +996,8 @@ mod tests {
         };
         let mut library = Library::new();
         let entrypoint = library.import(Box::new(snippet));
-        let (claim, params) = (bfe!(1_u64 << 32), bfe!(1_u64 << 31));
+        // the claim lies outside the pages of `DynMalloc`, as in the verifier
+        let (claim, params) = (bfe!(1_u64 << 63), bfe!(1_u64 << 31));
         let code = triton_asm!(
             push {claim} call {snippet.store_claim_label()}
             push 0 push {params} call {entrypoint}
@@ -981,12 +1019,18 @@ mod tests {
             params + bfe!(stir::param::DOMAIN_OFFSET as u64),
             domain.offset(),
         );
+        let t0 = bfe!(stir.num_first_round_queries() as u64);
+        ram.insert(
+            params + bfe!(stir::param::NUM_FIRST_ROUND_QUERIES as u64),
+            t0,
+        );
         let mut vm_state = VMState::new(
             Program::new(&code),
             PublicInput::default(),
             NonDeterminism::default().with_ram(ram),
         );
         vm_state.op_stack.stack = empty_stack();
+        vm_state.sponge = Some(Tip5::init());
         let tasm = match vm_state.run() {
             Err(InstructionError::AssertionFailed(assertion)) => assertion.id,
             _ => None,
@@ -1016,8 +1060,36 @@ mod tests {
             degree_bound: degree_bound as u32 + 2,
             ..base.clone()
         };
+        let zero_width = Obligation {
+            width: 0,
+            values: vec![],
+            ..base.clone()
+        };
+        let point_in_domain = Obligation {
+            points: vec![xfe!(1)],
+            ..base.clone()
+        };
+        // direct, with a point twice: found where the weights are computed
+        let log2_ldt_len = stir::stir_for(&stark, 10).initial_domain().len().ilog2();
+        let repeated_point = Obligation {
+            log2_domain_length: log2_ldt_len,
+            points: vec![xfe!([3, 1, 4]); 2],
+            values: vec![xfe!(1); 4],
+            ..base.clone()
+        };
+        // an item of the rows would exceed MAX_OBLIGATION_ITEM_LEN words
+        let wide = Obligation {
+            width: 1 << 15,
+            values: vec![xfe!(1); 1 << 15],
+            ..base.clone()
+        };
         let cases = [
             (vec![constants.clone()], 710),
+            (vec![zero_width], 710),
+            (vec![point_in_domain], 710),
+            (vec![repeated_point], 710),
+            (vec![wide], 711),
+            (vec![base.clone(); 4000], 711),
             (vec![too_high.clone()], 711),
             (vec![too_high, constants], 711),
             (vec![base; MAX_NUM_OBLIGATIONS + 1], 711),

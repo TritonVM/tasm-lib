@@ -56,8 +56,7 @@ If the document holds, then V₁ accepts a false claim with at most the
 probability that the chapter Soundness bounds for the Rust verifier, plus the
 probability of a collision of Tip5, plus the error ε_ND of the checks of
 section [Inputs](#inputs-from-nondeterminism) that hold only with high
-probability, plus the error ε_OOD of item 6, except where an open item says
-otherwise.
+probability, except where an open item says otherwise.
 
 This is why the document matters. The chapter bounds the soundness error of
 the Rust verifier only. Recursion accepts proofs through the tasm verifier.
@@ -71,11 +70,7 @@ rest on reading the argument, and on the tests in `stir.rs` that change one
 item of an honest proof, or one word of the proof hints, and expect both
 verifiers, or V₁, to reject. At present, condition 2 is not established for
 the cells of `ram` outside the two encodings and the proof hints (item 4).
-Clause 1 fails for log₂ N < 8, and for a set of proofs of probability below
-2⁻¹⁵⁸ (item 5). Clause 2 fails with probability at most ε_OOD < Q · 2⁻¹⁵⁹
-(item 6). Items 3, 5 and 6 list these failures, so they are consistent with
-condition 4. Items 5 and 6 are accepted as they are: their probabilities are
-errors of completeness and of soundness that need no fix.
+No other clause is known to fail.
 
 ## When to Update This Document
 
@@ -176,20 +171,12 @@ equivalence:
    `NonDeterminism`. Then R(c, π') holds for some π' ≃ π, unless the prover
    has found a collision of Tip5, or a sponge state from which the point γ of
    section [Inputs](#inputs-from-nondeterminism) makes a check pass on a
-   false identity, or an out-of-domain point of the kind of item 6 of
-   section [Open Items](#open-items).
+   false identity.
 
-The ground rules state clause 2 without equivalence, and as stated there it is
-false. Take a proof that both verifiers accept, and change one digest of an
-`AuthenticationStructure` item. The Rust verifier now rejects. V₁ still halts
-with the same nondeterminism, because it never reads that digest. Section
-[Open Items](#open-items) lists this as item 1.
-
-Clause 1 is false too, for proofs with N < 2⁸, and for proofs at which a
-challenge makes V₁ divide by zero where the Rust verifier does not. Clause 2
-fails for proofs at which an out-of-domain point is a point that the next
-round reads. Section [Proof of Agreement](#proof-of-agreement) shows why, and
-items 3, 5 and 6 of the open items list them.
+Equivalence is needed: take a proof that both verifiers accept, and change one
+digest of an `AuthenticationStructure` item. The Rust verifier now rejects. V₁
+still halts with the same nondeterminism, because it never reads that digest.
+The ground rules state clause 2 up to equivalence for this reason.
 
 ## Inputs from `NonDeterminism`
 
@@ -310,9 +297,9 @@ Tip5, and squeezes; γ ∈ 𝔼 is three words of the result. Then it checks:
 These checks bind the stream: they pass on wrong values only if γ is a root of
 a nonzero polynomial of low degree. The points of Gᵢ other than its
 out-of-domain points lie in Lᵢ₋₁^𝗄, which is disjoint from Lᵢ ⊇ Wᵢ, as the
-chapter Completeness shows for STIR. So Gᵢ and Wᵢ are disjoint unless an
-out-of-domain point lies in Wᵢ; item 6 concerns that case. Suppose they are
-disjoint. The left side of 689, as a rational
+chapter Completeness shows for STIR, and its out-of-domain points lie outside
+the base field, which contains Wᵢ. So Gᵢ and Wᵢ are disjoint. The left side of
+689, as a rational
 function of γ, has a pole at p ∈ Gᵢ unless Aᵢ(p) = 𝖠𝗇𝗌ᵢ(p), and a pole at
 w ∈ Wᵢ unless q_w = (g(w) − Aᵢ(w)) / Zᵢ(w), because the points of Gᵢ ∪ Wᵢ are
 distinct and only one term has a pole at each. Multiplied by
@@ -463,7 +450,7 @@ parentheses is an error ID, of `assert error_id` or `assert_vector error_id`.
 | C1 | The proof decodes to a sequence of proof items. | `vm_proof_iter::New` checks the size indicators of the proof (300, 301). `DequeueNextAs` checks the size indicators of each item: with error 620 if the item has static size, with two `eq assert` otherwise. `dequeue_response` checks the size indicators of a `StirResponse`: those of the item, of its authentication structure and of its leaves (692), and, in `unique_loop`, those of each leaf (683, 684). Decoding a `Polynomial` rejects a trailing zero coefficient; `DequeueNextAs::verify_last_xfe_is_non_zero_if_payload_is_polynomial` checks this with `assert`. |
 | C2 | Each item is of the kind the protocol expects next. | `DequeueNextAs` compares the discriminant with `eq assert`, and `dequeue_response` with `eq assert` (692). The calls of both come in the order of section [Transcript](#transcript). |
 | C3 | No item is missing. | `Drop` (50, 60). If V₁ dequeues past the last item, the item count exceeds the total, and 60 fails. |
-| C4 | log₂ N ≤ 28 | `push 29 dup 1 lt assert error_id 238` |
+| C4 | 8 ≤ log₂ N ≤ 28 | `push 29 dup 1 lt assert error_id 238`; `push 8 dup 1 lt push 0 eq assert error_id 239` |
 | C5 | The quotient equation holds. | `AirConstraintEvaluation`, `DivideOutZerofiers` and `InnerProductOfXfes` compute Σⱼ κⱼ qⱼ(α) / Zⱼ(α), where Zⱼ is the zerofier of constraint j. Two calls of `HornerEvaluation` compute Σᵢ αⁱ σᵢ over 0 ≤ i < k, plus Σᵢ (ζα)ⁱ⁻¹ τᵢ over 1 ≤ i ≤ k. `assert_top_two_xfes_eq` (230, 231, 232) compares the two sides. The claim enters the equation through `NewGenericDynClaim`, which computes the terminals as `Challenges::new` does. |
 | C14 | t rows of the main, auxiliary and quotient tables are opened. | `assert` with errors 235, 236 and 237, and with error 41 inside `VerifyTableRows` |
 | C15 | The opened rows are in the trees of the main, auxiliary and quotient tables. | `VerifyTableRows`, once for each of `ColumnType::Main`, `Aux` and `Quotient`: `HashStaticSize` computes the leaf, a loop of `merkle_step` computes the root, and `assert_vector` (40) compares it with the committed root. |
@@ -508,8 +495,8 @@ be the folding challenge of the round, zᵢ₋₁ in section
   computes it, in `fold`, by the barycentric formula
   c · Σ vⱼ wⱼ / (z − wⱼ), with c = (z^𝗄 / x^𝗄 − 1) / 𝗄. This is the same
   value, since the Lagrange polynomial of wⱼ for the zerofier X^𝗄 − x^𝗄 is
-  (X^𝗄 − x^𝗄) wⱼ / (𝗄 x^𝗄 (X − wⱼ)). The formula divides by z − wⱼ
-  (item 5).
+  (X^𝗄 − x^𝗄) wⱼ / (𝗄 x^𝗄 (X − wⱼ)). The formula divides by z − wⱼ,
+  which is not 0, since z lies outside the base field.
 - In later rounds, the Rust verifier first replaces each value g at a point
   w by the quotient (g − Aᵢ₋₁(w)) / Zᵢ₋₁(w), and multiplies it by the degree
   correction (1 − (ψw)^e) / (1 − ψw), with e = nᵢ₋₁ + 1 and ψ the challenge
@@ -520,7 +507,8 @@ be the folding challenge of the round, zᵢ₋₁ in section
   the corrected values, since wⱼ / (z − wⱼ) = ω'ʲ / (a − ω'ʲ) and
   (1 − (ψwⱼ)^e) / (1 − ψwⱼ) = (1 − cⱼ) / (1 − s ω'ʲ). The powers ω'ʲ are
   constants of the code, and cⱼ₋₁ = cⱼ · ω'^(−e). The formula divides by
-  a − ω'ʲ and by 1 − s ω'ʲ (item 5).
+  a − ω'ʲ and by 1 − s ω'ʲ, neither of which is 0, since z and ψ lie outside
+  the base field, and so do a = z/x and s = ψx.
 - The quotient set is the in-domain points first, in order of the leaves,
   then the out-of-domain points, as `unique_by` keeps them. A point repeated
   among the queries has one leaf and one answer. Both verifiers sample the
@@ -611,9 +599,9 @@ quotient, with numerator and denominator negated.
 
 | # | Rust panic | tasm |
 | :--- | :--- | :--- |
-| P1 | A zerofier at α is 0, in `XFieldElement::inverse`. | `ZerofiersInverse`, called by `DivideOutZerofiers`: `x_invert` crashes on 0. |
-| P2 | A queried point of D equals α, gα, αᵏ or (ζα)ᵏ, in `Stark::deep_update`. | `main_loop_body`: `x_invert` crashes on 0. |
-| P3 | A point w of a leaf of a later round is a point of the previous quotient set, in the division by Z(w) in `subsequent_in_domain_answers`. | V₁ does not divide by Z(w), and does not crash. Such a w is an out-of-domain point (item 6). |
+| P1 | A zerofier at α is 0, in `XFieldElement::inverse`. | Cannot happen: both verifiers sample α with αᵏ outside the base field, which contains every root of a zerofier (`Stark::sample_out_of_domain_point`, `SampleScalarOutsideBaseField`). |
+| P2 | A queried point of D equals α, gα, αᵏ or (ζα)ᵏ, in `Stark::deep_update`. | Cannot happen: αᵏ ∉ 𝔽 implies that none of these lies in 𝔽 ⊇ D. |
+| P3 | A point w of a leaf of a later round is a point of the previous quotient set, in the division by Z(w) in `subsequent_in_domain_answers`. | Cannot happen: the out-of-domain points lie outside 𝔽, which contains w and every other point of the quotient set. |
 | P4 | \|D\| ≥ 2³², in `ProofStream::sample_indices`. | Cannot happen: for log₂ N ≤ 28, `Stark::stir` gives \|D\| ≤ 2³¹. |
 | P5 | `Polynomial::interpolate` meets a repeated point. | Cannot happen: `unique_by` removes repeated points from the quotient set. |
 
@@ -673,23 +661,22 @@ verifiers compute the factor of the degree correction as
 to offset 1. Both
 verifiers compute the obligation's quotient value at x from the row at leaf
 q, as in the paragraph above. This value and x form a pair of the word g of
-the round. The Rust verifier authenticates the rows in the round; the tasm
-verifier after the last challenge (section
-[Inputs](#inputs-from-nondeterminism)). Both authenticate the same rows
-against the same root, so they reject the same proofs.
+the round. Both verifiers authenticate the rows after the last challenge
+(section [Inputs](#inputs-from-nondeterminism)), against the same root, in the
+same order.
 
 | # | Check | Rust | tasm |
 | :--- | :--- | :--- | :--- |
-| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); a point in L makes `x_invert` crash in `points_loop`, and a repeated point makes it crash in `weights`; c = 0 makes `div_mod` crash, and the number of values must equal c·m (710). The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m ≤ d − 2 ≤ \|L\|/2 − 2 implies log₂\|L\| ≥ 2. Both verifiers check each obligation completely, well-formedness before support, before the next, so they report the same error for the first obligation that fails, with two exceptions: V₁ crashes instead of returning 710 for a point in L or c = 0, and it finds a repeated point only in `weights`, after the plan, so a later obligation can fail first in V₁. Both reject in every case. |
+| O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); `points_loop` checks that no point lies in L, and that c ≠ 0, and the number of values must equal c·m (710). Both verifiers check that the points are distinct later, where V₁ computes the barycentric weights in `weights` (710), which take quadratic time: in the direct batch, after its three challenges, and in an obligation round, after the rows. The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m ≤ d − 2 ≤ \|L\|/2 − 2 implies log₂\|L\| ≥ 2. Both verifiers check each obligation completely, well-formedness apart from repeated points before support and the bound on proof size, before the next, so they report the same error for the first obligation that fails. |
 | O2 | There are at most `MAX_NUM_OBLIGATIONS` obligations, and each obligation that is not direct is supported. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan`: `lt` and `assert` (711), so that the columns and the plan fit below the bump allocator, as compile-time assertions check; `plan_round`: `assert` (711) |
 | O3 | The numbers of out-of-domain values, of values of an obligation round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
-| O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` hashes the row with `HashVarlen`, as `Obligation::leaf` does. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. V₁ authenticates the rows of the rounds after the last challenge, in `openings_label`, and the Rust verifier during each round. So if a row of a round fails and a later check fails too, the Rust verifier returns this error and V₁ the later one. Both reject. |
+| O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `verify_leaf` hashes the row with `HashVarlen`, as `Obligation::leaf` does. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. Both verifiers authenticate the rows of the rounds after the last challenge and after the rows of the three tables, first those of the rounds in order, then the openings of the committed words: V₁ in `openings_label`, the Rust verifier in `ObligationCheck::read_openings`. |
 | O5 | C16 with the obligation term: f₀(x) = y(x) + Σ_b ξ^(b+1)·h_b(x) | `ObligationCheck::value` in the linear combination | `term_all` before `assert_top_two_xfes_eq` (230, 231, 232) |
 
 | # | Rust panic | tasm |
 | :--- | :--- | :--- |
-| P6 | The word g of a round has repeated points among its out-of-domain points and queries, in `Polynomial::lagrange_interpolate`, in `QuotientBatch::new`. For obligations, O1 excludes this. | `weights`: a product is 0, and `x_invert` crashes. |
-| P7 | A point of a column equals the point x of D or L at which it is evaluated, in the division by Z(x). | `term_loop`: `x_invert` crashes. For obligations, O1 excludes this. For the word g of a round, relabeling makes L and D disjoint, so only an out-of-domain point of the round can lie in D. |
+| P6 | The word g of a round has repeated points among its out-of-domain points and queries, in `Polynomial::lagrange_interpolate`, in `QuotientBatch::new`. | Cannot happen: the out-of-domain points are distinct and lie outside 𝔽, the queries are distinct points of 𝔽. For obligations, O1 excludes repeated points, and `weights` checks it (710). |
+| P7 | A point of a column equals the point x of D or L at which it is evaluated, in the division by Z(x). | Cannot happen: for obligations, O1 excludes it; for the word g of a round, relabeling makes L and D disjoint, and the out-of-domain points lie outside 𝔽 ⊇ D. |
 
 The node indices of the trees are below 2³², as `merkle_step` requires:
 |L| ≤ 2³¹ by `MAX_LOG2_DOMAIN_LENGTH`, and |D| ≤ 2³¹. The other operands of
@@ -708,7 +695,7 @@ By section [Transcript](#transcript), V₁ dequeues the same items as the Rust
 verifier, absorbs the same items, and squeezes the same challenges. By section
 [The Checks](#the-checks), whenever one of C1 to C20, S1 to S8 or P1 to P5
 fails in the Rust verifier, the tasm instructions for it fail in V₁; for the
-obligation rounds, these are O1 to O5, P6 and P7. There are three exceptions:
+obligation rounds, these are O1 to O5, P6 and P7. There are two exceptions:
 
 - S7, and the values of later rounds: V₁ checks them at γ, and its checks
   pass on a failing Rust check, or on proof hints other than those the Rust
@@ -717,9 +704,6 @@ obligation rounds, these are O1 to O5, P6 and P7. There are three exceptions:
   make Aᵢ the interpolant of 𝖠𝗇𝗌ᵢ and each q_w the Rust verifier's quotient,
   so V₁ folds the same values as the Rust verifier, and 686 makes P agree with
   them on G.
-- P3: if a point of Wᵢ lies in Gᵢ, the Rust verifier panics and V₁ need not
-  crash. The point is then an out-of-domain point of round i, and item 6
-  bounds the probability of this event.
 - S5, C15 and O4 check authentication structures, which V₁ does not read. For
   these, the statement holds with π' in place of π. Here π' ≃ π is the proof
   that section [Inputs](#inputs-from-nondeterminism) builds from the accepted
@@ -743,8 +727,10 @@ length is at most the bound that `DeriveStirFromStark` writes.
 
 The identities and the folds of STIR divide, where the Rust verifier does
 not, by z − wⱼ, by 1 − ψwⱼ, by γ − p for p ∈ Gᵢ ∪ Wᵢ ∪ G, by γ^𝗄 − x^𝗄 for the
-roots x of the leaves, and by γ. `x_invert` crashes on 0 there (item 5).
-Outside these events, V₁ halts.
+roots x of the leaves, and by γ. None of these is 0. Both verifiers sample z
+and ψ outside the base field 𝔽, which contains every wⱼ, and V₁ squeezes γ
+again until γ^𝗄 ∉ 𝔽 and γ is no out-of-domain point (`sample_gamma`); every
+other point of Gᵢ ∪ Wᵢ ∪ G and every x^𝗄 lies in 𝔽. So V₁ halts.
 
 Each tasm check of section [The Checks](#the-checks) tests the same equation as
 the Rust check it is listed with, so it passes when the Rust check passes. The
@@ -758,12 +744,6 @@ and |D| ≤ 2³¹ by the bound on |D|.
 The tasm verifier also performs checks that the Rust verifier does not perform.
 V₁ halts on (c, π) only if π passes these as well:
 
-- log₂ N ≥ 8 (239). The Rust verifier uses N only through the length of the
-  randomized trace, `Stark::randomized_trace_len`, and the parameters of
-  `Stark::stir`. For the default parameters, these are the same for every log₂
-  N ≤ 8. So a prover that writes log₂ N = 7 into an otherwise honest proof gets
-  a proof that the Rust verifier accepts and V₁ rejects. This contradicts
-  clause 1; see item 3. An honest prover never writes N < 2⁸.
 - The size limits of `New` and `DequeueNextAs`:
   - the proof has fewer than 2²⁶ words (302),
   - the proof has fewer than `MAX_NUM_PROOF_ITEMS` items (303), which leaves
@@ -772,7 +752,17 @@ V₁ halts on (c, π) only if π passes these as well:
     has fewer than 2²² leaves and 2²² digests (692),
   - the proof, its length and their sum are u32 (`pop_count`).
 
-  See item 3.
+  A proof that the Rust verifier accepts has exactly the items that the claim
+  and the parameters determine: C3 and C1 reject a missing or extra item, and
+  the checks of the counts fix the length of every item. Without obligations,
+  such a proof has fewer than 2²⁰ words for every N ≤ 2²⁸: the rows of the
+  three tables take fewer than t₀ · 700 words, their authentication structures
+  fewer than 3 · t₀ · 31 · 5, and the rounds of STIR fewer than 2¹⁸. With
+  obligations, the plan bounds the words of the items of each obligation by
+  `obligation_proof_len` and rejects the claim (711, `UnsupportedObligation`)
+  unless each bound is below 2²² and their sum at most 2²⁵. Since t₀ queries
+  of the first round and at most 6 items per obligation enter the bound, an
+  accepted proof stays within every limit above.
 - The challenges are stored where `AirConstraintEvaluation` reads them (233).
   This depends only on the memory layout, not on c or π.
 - The checks 689, 690 and 691 of the proof hints. They pass on the proof
@@ -780,24 +770,13 @@ V₁ halts on (c, π) only if π passes these as well:
 
 ## Open Items
 
-1. **The definition of agreement.** Clause 2 of the ground rules is false as
-   stated, because the tasm verifier does not read the digests of the
-   authentication structures of π (section [Definitions](#definitions)). This
-   document proves clause 2 up to equivalence. The ground rules should state it
-   that way.
+1. **The definition of agreement.** Closed: the ground rules state clause 2
+   up to equivalence (section [Definitions](#definitions)).
 2. **The bound on N.** Closed: both verifiers accept log₂ N ≤ 28 only (C4).
-3. **Completeness at the edges.** Clause 1 is false: the Rust verifier accepts
-   proofs with log₂ N < 8 that V₁ rejects with 239 (section
-   [Proof of Agreement](#proof-of-agreement)). Either the Rust verifier should
-   reject log₂ N < 8, or V₁ should accept it. No proof has been run that shows
-   this; the argument is from `Verifier::verify`. The size limits are a
-   second gap: no honest proof with N ≤ 2²⁸, the parameters in use and no
-   obligations fails them, but this document does not show that every proof
-   the Rust verifier accepts stays within them. Obligations make the gap
-   reachable by honest proofs: the rows of an obligation round of width c
-   take 3c words per distinct query in one item, so a wide enough obligation
-   exceeds 2²² words (692), and many obligations together exceed 2²⁶ words
-   (302).
+3. **Completeness at the edges.** Closed: both verifiers reject log₂ N < 8
+   (C4, 239), and the plan keeps every proof that the Rust verifier accepts
+   within the size limits of V₁ (section
+   [Proof of Agreement](#proof-of-agreement)).
 4. **Memory outside the encodings.** Clause 2 allows any value of
    `NonDeterminism`, including values of `ram` at addresses outside the
    encodings of c and π and the proof hints. This document does not show that
@@ -808,26 +787,7 @@ V₁ halts on (c, π) only if π passes these as well:
    binds, is unintended nondeterminism in the sense of the ground rules.
    Closing this item means listing every cell V₁ reads before writing, and
    naming the check that binds each.
-5. **Completeness up to bad challenges.** V₁ rejects an honest proof if it
-   divides by zero where the Rust verifier does not (section
-   [Proof of Agreement](#proof-of-agreement)): if the folding challenge zᵢ₋₁
-   of round i is a point of Lᵢ₋₁, if ψᵢ w = 1 for a point w of Lᵢ, or if γ lies
-   in Gᵢ ∪ Wᵢ ∪ G or is 0. The Rust verifier interpolates instead, uses the
-   value e of the degree correction at ψw = 1, and does not compute γ. For a
-   proof chosen independently of Tip5, this happens with probability at most
-   (Σᵢ |Lᵢ| + Σᵢ |Lᵢ| + 2¹⁴) / |𝔼| < 2⁻¹⁵⁸, since the domains halve from one
-   round to the next and Σᵢ |Lᵢ| < 2 |D| ≤ 2³². A prover who wants a proof that
-   only V₁ rejects can grind for one, but cannot make V₁ accept more.
-   Accepted: this probability is a completeness error of V₁.
-6. **Soundness up to a bad out-of-domain point.** If an out-of-domain point
-   of round i lies in Wᵢ, the Rust verifier divides by Zᵢ(w) = 0 and panics.
-   V₁ does not divide by Zᵢ(w), and the checks 689 then leave q_w free, so V₁
-   may accept. The out-of-domain points are challenges: a prover that
-   evaluates Tip5 Q times finds one in some Lᵢ with probability at most
-
-     ε_OOD := Q · Σᵢ sᵢ |Lᵢ| / |𝔼| < Q · 2⁻¹⁵⁹,
-
-   for sᵢ = 2 and Σ over i ≥ 1 of |Lᵢ| < |D| ≤ 2³¹. The chapter STIR
-   Soundness counts such a point as bad, within ε_out. Accepted: ε_OOD is a
-   soundness error of V₁, added to the bound of section
-   [What It Means for This Document to Hold](#what-it-means-for-this-document-to-hold).
+5. **Completeness up to bad challenges.** Closed: no division of V₁ can fail
+   on an honest proof (section [Proof of Agreement](#proof-of-agreement)).
+6. **Soundness up to a bad out-of-domain point.** Closed: out-of-domain points
+   lie outside the base field, which contains every Wᵢ.
