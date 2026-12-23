@@ -70,9 +70,7 @@ rest on reading the argument, and on the tests in `stir.rs` that change one
 item of an honest proof, or one word of the proof hints, and expect both
 verifiers, or V₁, to reject. At present, condition 2 is not established for
 the cells of `ram` outside the two encodings and the proof hints (item 4).
-Clause 2 of the ground rules fails for proofs that differ from an accepted
-proof only in the digests of authentication structures (item 1). No other
-clause is known to fail.
+No other clause is known to fail.
 
 ## When to Update This Document
 
@@ -178,8 +176,10 @@ equivalence:
 Equivalence is needed: take a proof that both verifiers accept, and change one
 digest of an `AuthenticationStructure` item. The Rust verifier now rejects. V₁
 still halts with the same nondeterminism, because it never reads that digest.
-Clause 2 of the ground rules, which has no equivalence, fails for this reason
-(item 1 of section [Open Items](#open-items)).
+So clause 2 of the ground rules asks only for some proof π' that the Rust
+verifier accepts, computable from π and the nondeterminism. Here π' is the
+proof that section [Inputs](#inputs-from-nondeterminism) builds from the
+accepted paths.
 
 ## Inputs from `NonDeterminism`
 
@@ -778,11 +778,11 @@ V₁ halts on (c, π) only if π passes these as well:
 
 ## Open Items
 
-1. **Authentication structures.** V₁ does not read the digests of the
-   authentication structures of π (section [Definitions](#definitions)), so it
-   accepts proofs that the Rust verifier rejects: those that differ from an
-   accepted proof only in these digests. This is not a negligible
-   disagreement, so clause 2 of the ground rules fails here.
+1. **Authentication structures.** Closed: V₁ accepts proofs that differ from
+   an accepted proof in the digests of authentication structures, but the
+   accepted proof π' is computable from π and the paths of `NonDeterminism`,
+   as clause 2 of the ground rules requires (section
+   [Definitions](#definitions)).
 2. **The bound on N.** Closed: both verifiers accept log₂ N ≤ 28 only (C4).
 3. **Completeness at the edges.** Closed: both verifiers reject log₂ N < 8
    (C4, 239), and the plan keeps every proof that the Rust verifier accepts
