@@ -793,10 +793,11 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         // (X^k - x^k) z_j / (k x^k (X - z_j)). If alpha = z_j, `x_invert`
         // crashes the VM; alpha is uniform in the extension field.
         // The steps walk the leaf backwards, from j = k - 1, with ωi = ω^-1.
-        // _ [alpha] ωi *p z [F] -> _ [alpha] ωi *p' z' [F + v_j z_j/(alpha - z_j)]
+        // They carry y = -z_j, which saves a negation per step.
+        // _ [alpha] ωi *p y [F] -> _ [alpha] ωi *p' y' [F - v_j z_j/(alpha - z_j)]
         let fold_step = triton_asm!(
             dup 8 dup 8 dup 8
-            dup 6 push -1 mul add x_invert
+            dup 6 add x_invert
             dup 6 xb_mul
             pick 7 read_mem 3 place 10
             xx_mul xx_add
@@ -805,10 +806,11 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let fold_steps = vec![fold_step; FOLDING_FACTOR].concat();
         // For a leaf with values f_j and quotient values q_j at z_j, and Z
         // the zerofier of the previous quotient set:
-        // _ [γ] [-Z] ωi *pq *pf z [W] -> _ … [W + (f_j - Z q_j)/(γ - z_j)]
+        // The steps carry y = -z_j.
+        // _ [γ] [-Z] ωi *pq *pf y [W] -> _ … [W + (f_j - Z q_j)/(γ - z_j)]
         let w_step = triton_asm!(
             dup 12 dup 12 dup 12
-            dup 6 push -1 mul add x_invert
+            dup 6 add x_invert
             pick 8 read_mem 3 place 11
             dup 15 dup 15 dup 15 xx_mul
             pick 10 read_mem 3 place 13
@@ -825,10 +827,11 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 dup {o + 3}
                 // _ … *v x [alpha] ωi
                 dup 5 addi {leaf_words - 1}
-                pick 5 dup 2 mul
+                pick 5 dup 2 mul push -1 mul
                 push 0 push 0 push 0
                 {&fold_steps}
                 place 9 place 9 place 9 pop 5 pop 2
+                push -1 xb_mul
             )
         };
         // The fold of a leaf of the previous round's degree-corrected word
@@ -1423,7 +1426,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 dup 10
                 dup 7 addi {leaf_words - 1}
                 dup 9 addi {leaf_words - 1}
-                dup 11 read_mem 1 pop 1 dup 3 mul
+                dup 11 read_mem 1 pop 1 dup 3 mul push -1 mul
                 push 0 push 0 push 0
                 {&w_steps}
                 place 12 place 12 place 12 pop 5 pop 5
