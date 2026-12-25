@@ -678,9 +678,9 @@ together, `kappas` sets `v_fast`, and the tasm verifier sums the terms of all
 columns by point instead. `groups_build` puts each point p of the columns in
 one group, with the sum N_p of the nᵢ of all pairs (column, i) with xᵢ = p.
 After the openings of a column, `dot_column` adds Σₗ cᵢ,ₗ·u_{q,l} to the
-entry A_p[q] of its group for every query q; the first column of a group
+entry A_p\[q\] of its group for every query q; the first column of a group
 starts from N_p instead, so every entry is written before it is read. In
-the main loop, `term_groups` adds A_p[q]/(x − p) for each group. This is
+the main loop, `term_groups` adds A_p\[q\]/(x − p) for each group. This is
 Σ_p Σ_{xᵢ = p} (Σₗ cᵢ,ₗ·uₗ + nᵢ)/(x − p), the sum of the terms of all
 columns, in another order.
 
