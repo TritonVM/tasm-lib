@@ -11,6 +11,11 @@ use triton_vm::obligation::Obligation;
 use triton_vm::prelude::*;
 use twenty_first::math::traits::PrimitiveRootOfUnity;
 
+use super::air_inputs::NUM_AUX;
+use super::air_inputs::NUM_INPUTS;
+use super::air_inputs::NUM_MAIN;
+use super::air_inputs::NUM_TAIL;
+use super::air_inputs::record;
 use crate::array::horner_rows::write_alpha_powers;
 use crate::prelude::*;
 
@@ -87,17 +92,18 @@ const ERROR_ID: usize = 720;
 /// The PLONK checks of V₂ for one proof of two AIR relations.
 ///
 /// ```text
-/// BEFORE: _ *deep0 *deep1 *x0 *x1 *values
+/// BEFORE: _ *record0 *record1 *values
 /// AFTER:  _
 /// ```
 ///
-/// `*deep_i` holds the 10 words that the sponge absorbs for inner proof `i`,
-/// `*x_i` its `num_inputs` inputs, and `*values` the [`val::COUNT`] values
-/// of the obligations, all as extension-field elements. The roots of `W` and
-/// `Z` come from the secret input, each as 5 individual tokens in reverse.
+/// `*record_i` is the [record](super::air_inputs::record) of inner proof
+/// `i`, and `*values` points to the [`val::COUNT`] values of the
+/// obligations, extension-field elements. Copy `i` of the circuit has the
+/// input of the AIR relation of inner proof `i`, [`NUM_INPUTS`] elements.
+/// The roots of `W` and `Z` come from the secret input, each as 5
+/// individual tokens in reverse.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct PlonkChecks {
-    pub num_inputs: usize,
     pub log2_n: u32,
     pub log2_domain_length: u32,
     pub domain_offset: BFieldElement,
@@ -280,7 +286,7 @@ impl Builder {
 
 impl BasicSnippet for PlonkChecks {
     fn parameters(&self) -> Vec<(DataType, String)> {
-        ["*deep0", "*deep1", "*x0", "*x1", "*values"]
+        ["*record0", "*record1", "*values"]
             .map(|name| (DataType::VoidPointer, name.to_owned()))
             .to_vec()
     }
@@ -315,12 +321,12 @@ impl BasicSnippet for PlonkChecks {
                 s(slot)
             )
         };
+        let binding = record::BINDING;
         let transcript = format!(
-            "// _ *deep0 *deep1 *x0 *x1 *values
+            "// _ *record0 *record1 *values
              sponge_init
-             push 0 push 0 push 0 push 0 pick 8 sponge_absorb_mem pop 1
-             pick 7 sponge_absorb_mem pop 5
-             // _ *x0 *x1 *values
+             push 0 push 0 push 0 push 0 dup 6 addi {binding} sponge_absorb_mem pop 1
+             dup 5 addi {binding} sponge_absorb_mem pop 5
              {}
              push {} write_mem 5 write_mem 5 pop 1
              {}
@@ -331,23 +337,46 @@ impl BasicSnippet for PlonkChecks {
             s(slot::ZETA),
         );
 
-        // v = Horner over x1, then x0, at r: Σ x0[t] r^t + r^N Σ x1[t] r^t.
-        // ponytail: one region per copy; the inner verifier's input spans
-        // several, each of which adds a head of about 10 rows.
-        let head =
+        // v = Σ_t x0[t] r^t + r^N Σ_t x1[t] r^t by Horner's rule, over the
+        // input of copy 1 and then of copy 0, each from its last element: the
+        // tail in the record, then the four rows from the next auxiliary row
+        // to the current main row, through the record's pointers.
+        let head = |len: usize| {
             "read_mem 3 place 6 pick 5 pick 5 pick 5 dup 9 dup 9 dup 9 xx_mul xx_add pick 3 "
-                .repeat(self.num_inputs % 3);
-        let steps = "x_horner3 ".repeat(self.num_inputs / 3);
-        let last_word = 3 * self.num_inputs - 1;
+                .repeat(len % 3)
+        };
+        let steps = |len: usize| "x_horner3 ".repeat(len / 3);
+        let region = |start: String, len: usize| {
+            format!(
+                "{start} addi {} {} {} pop 1\n",
+                3 * len - 1,
+                head(len),
+                steps(len)
+            )
+        };
+        // _ *record at st15
+        let tail = record::TAIL;
+        let rows = [NUM_AUX, NUM_MAIN, NUM_AUX, NUM_MAIN];
+        let copy = region(format!("dup 15 addi {tail}"), NUM_TAIL)
+            + &rows
+                .iter()
+                .enumerate()
+                .map(|(i, &len)| {
+                    let pointer = record::ROW_POINTERS + i;
+                    region(format!("dup 15 addi {pointer} read_mem 1 pop 1"), len)
+                })
+                .collect::<String>();
         let horner = format!(
             "pick 2 pick 2
              push {ws} {alpha_powers}
-             // _ *values *x0 *x1 *ws
+             // _ *values *record0 *record1 *ws
              addi 11 read_mem 5 read_mem 5 read_mem 2 pop 1
              push 0 push 0 push 0
-             // _ *values *x0 *x1 g g g [r³] [r²] [r] [acc]
-             pick 15 addi {last_word} {head} {steps} pop 1
-             pick 15 addi {last_word} {head} {steps} pop 1
+             // _ *values *record0 *record1 g g g [r³] [r²] [r] [acc]
+             {copy}
+             pick 15 pop 1
+             {copy}
+             pick 15 pop 1
              place 14 place 14 place 14 pop 5 pop 5 pop 2
              push {v} write_mem 3 pop 1",
             ws = s(slot::R),
@@ -360,7 +389,7 @@ impl BasicSnippet for PlonkChecks {
         );
         b.code = transcript + "\n" + &horner + "\n";
 
-        b.pow(slot::R, self.num_inputs as u64);
+        b.pow(slot::R, NUM_INPUTS as u64);
         b.st(slot::RHO);
         b.ld(slot::ZETA);
         b.mulc(omega);
@@ -551,9 +580,28 @@ mod tests {
     use super::*;
     use crate::test_helpers::prepend_program_with_stack_setup;
 
-    const DEEP: [u64; 2] = [1000, 2000];
-    const X: [u64; 2] = [10_000, 20_000];
+    const RECORDS: [u64; 2] = [100_000, 200_000];
+    const ROWS: u64 = 300_000;
     const VALUES: u64 = 50_000;
+
+    /// The address of row `k` (0: next aux, 1: next main, 2: current aux,
+    /// 3: current main) of copy `j`.
+    fn row_address(j: usize, k: usize) -> u64 {
+        ROWS + 10_000 * (4 * j + k) as u64
+    }
+
+    /// The address of input `t` of copy `j`, in the order of the input.
+    fn input_address(j: usize, t: usize) -> u64 {
+        let ends = [NUM_MAIN, NUM_AUX, NUM_MAIN, NUM_AUX];
+        let mut t = t;
+        for (k, len) in ends.into_iter().enumerate() {
+            if t < len {
+                return row_address(j, 3 - k) + 3 * t as u64;
+            }
+            t -= len;
+        }
+        RECORDS[j] + (record::TAIL + 3 * t) as u64
+    }
 
     struct Instance {
         snippet: PlonkChecks,
@@ -574,10 +622,10 @@ mod tests {
     }
 
     /// An instance whose values satisfy the six checks.
-    fn instance(num_inputs: usize, seed: u64) -> Instance {
+    fn instance(seed: u64) -> Instance {
+        let num_inputs = NUM_INPUTS;
         let mut rng = StdRng::seed_from_u64(seed);
         let snippet = PlonkChecks {
-            num_inputs,
             log2_n: 14,
             log2_domain_length: 22,
             domain_offset: bfe!(7),
@@ -664,11 +712,16 @@ mod tests {
         }
 
         let mut ram = std::collections::HashMap::new();
-        for (i, d) in deep.iter().enumerate() {
+        for (j, d) in deep.iter().enumerate() {
             for (t, &w) in d.iter().enumerate() {
-                ram.insert(bfe!(DEEP[i] + t as u64), w);
+                ram.insert(bfe!(RECORDS[j] + (record::BINDING + t) as u64), w);
             }
-            write_xfes(&mut ram, X[i], &x[i]);
+            for k in 0..4 {
+                ram.insert(bfe!(RECORDS[j] + k as u64), bfe!(row_address(j, k)));
+            }
+            for (t, x) in x[j].iter().enumerate() {
+                write_xfes(&mut ram, input_address(j, t), &[*x]);
+            }
         }
         write_xfes(&mut ram, VALUES, &values);
         let tokens = [root_w, root_z]
@@ -693,7 +746,7 @@ mod tests {
             {&code}
             {&library.all_imports()}
         );
-        let arguments = [DEEP[0], DEEP[1], X[0], X[1], VALUES].map(|w| bfe!(w));
+        let arguments = [RECORDS[0], RECORDS[1], VALUES].map(|w| bfe!(w));
         let stack = [snippet.init_stack_for_isolated_run(), arguments.to_vec()].concat();
         prepend_program_with_stack_setup(&stack, &Program::new(&program))
     }
@@ -706,8 +759,8 @@ mod tests {
 
     #[test]
     fn honest_values_pass_and_give_the_obligations() {
-        for num_inputs in [9, 10, 11, 1033] {
-            let instance = instance(num_inputs, num_inputs as u64);
+        for seed in 0..2 {
+            let instance = instance(seed);
             let stream = run(&instance.snippet, instance.nd).unwrap();
             assert_eq!(Obligation::stream(&instance.obligations), stream);
         }
@@ -715,7 +768,7 @@ mod tests {
 
     #[test]
     fn a_wrong_value_fails() {
-        let instance = instance(1033, 1);
+        let instance = instance(1);
         for t in 0..val::COUNT {
             if (val::Z_NEXT + 2..val::P).contains(&t) {
                 continue; // values of Z at ζω that no check reads
@@ -730,10 +783,23 @@ mod tests {
 
     #[test]
     fn a_wrong_input_fails() {
-        let instance = instance(1033, 2);
-        for (copy, t) in [(0, 0), (0, 1032), (1, 0), (1, 1032)] {
+        let instance = instance(2);
+        // the first and last input of each of the five regions of each copy
+        let starts = [
+            0,
+            NUM_MAIN,
+            NUM_MAIN + NUM_AUX,
+            2 * NUM_MAIN + NUM_AUX,
+            2 * NUM_MAIN + 2 * NUM_AUX,
+            NUM_INPUTS,
+        ];
+        let inputs = starts
+            .windows(2)
+            .flat_map(|w| [w[0], w[1] - 1])
+            .collect::<Vec<_>>();
+        for (copy, t) in (0..COPIES).flat_map(|j| inputs.iter().map(move |&t| (j, t))) {
             let mut nd = instance.nd.clone();
-            let address = bfe!(X[copy] + 3 * t + 2);
+            let address = bfe!(input_address(copy, t) + 2);
             *nd.ram.get_mut(&address).unwrap() += bfe!(1);
             let err = run(&instance.snippet, nd).unwrap_err();
             assert!(
@@ -746,7 +812,7 @@ mod tests {
     #[ignore = "prints a profile"]
     #[test]
     fn profile_plonk_checks() {
-        let instance = instance(1033, 3);
+        let instance = instance(3);
         let profile = crate::generate_full_profile(
             "plonk_checks",
             program(&instance.snippet),
