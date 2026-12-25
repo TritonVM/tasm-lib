@@ -1946,6 +1946,116 @@ pub mod tests {
         assert!(run_tasm_verifier(stark, &wrong_claim, &claim, &proof).is_err());
     }
 
+    /// Exploration (PLONK for the AIR evaluation): profile of the tasm
+    /// verifier on a proof with four direct obligations of the shapes of a
+    /// PLONK proof (widths 3k, 2, 1, 9 with 1, 2, 1, 1 points, all at ζ and the
+    /// second at ζω, for k copies of
+    /// the circuit side by side, k from the environment variable `COPIES`,
+    /// default 1), and on the same execution without obligations. With the
+    /// environment variable `TREES=3`, the quotients go into the tuple of
+    /// `(z, s)`: widths 3k, 8, 9 with 1, 2, 1 points.
+    #[ignore = "exploration; prints two profiles"]
+    #[macro_rules_attr::apply(test)]
+    fn profile_plonk_shaped_direct_obligations() {
+        let stark = Stark::default();
+        let mut rng = StdRng::seed_from_u64(0x91);
+        let copies: u32 = std::env::var("COPIES").map_or(1, |k| k.parse().unwrap());
+        let shapes = match std::env::var("TREES").as_deref() {
+            Ok("3") => vec![(3 * copies, 1), (8, 2), (9, 1)],
+            _ => vec![(3 * copies, 1), (2, 2), (1, 1), (9, 1)],
+        };
+        // as in PLONK: every tuple at ζ, and (z, s) also at ζω
+        let zeta_points: [XFieldElement; 2] = [rng.random(), rng.random()];
+        let points = shapes
+            .iter()
+            .map(|&(_, m)| zeta_points[..m].to_vec())
+            .collect_vec();
+        let dummies = shapes
+            .iter()
+            .zip(&points)
+            .map(|(&(width, _), points)| Obligation {
+                root: Digest::default(),
+                domain_offset: bfe!(7),
+                log2_domain_length: 0,
+                degree_bound: 0,
+                width,
+                points: points.clone(),
+                values: vec![xfe!(0); width as usize * points.len()],
+            })
+            .collect_vec();
+        let stream_len = Obligation::stream(&dummies).len();
+        let code = "read_io 1 write_pcs 1 ".repeat(stream_len) + "halt";
+        let (aet, _) = VM::trace_execution(
+            Program::from_code(&code).unwrap(),
+            PublicInput::new(vec![bfe!(0); stream_len]),
+            [].into(),
+        )
+        .unwrap();
+        let ldt = stark.ldt(aet.padded_height()).unwrap();
+        let log2_d = ldt.initial_domain().len().ilog2();
+        let d = stark.ldt_degree_bound(&*ldt);
+        let witnesses = shapes
+            .iter()
+            .zip(points)
+            .map(|(&(width, _), points)| ObligationWitness {
+                coefficients: (0..width)
+                    .map(|_| (0..d).map(|_| rng.random()).collect())
+                    .collect(),
+                domain_offset: bfe!(7),
+                log2_domain_length: log2_d,
+                points,
+            })
+            .collect_vec();
+        let obligations = witnesses
+            .iter()
+            .map(|w| {
+                // DEGREE_PLUS_M: declare d_y + m, so that the degree
+                // correction is the identity
+                let m = std::env::var("DEGREE_PLUS_M").map_or(0, |_| w.points.len());
+                w.obligation((d + m) as u32).unwrap()
+            })
+            .collect_vec();
+        let stream = Obligation::stream(&obligations);
+        for (name, instr, nd) in [
+            ("without", "write_io 1 ", NonDeterminism::default()),
+            (
+                "with",
+                "write_pcs 1 ",
+                NonDeterminism::default().with_obligations(witnesses.clone()),
+            ),
+        ] {
+            let code = ("read_io 1 ".to_string() + instr).repeat(stream.len()) + "halt";
+            let program = Program::from_code(&code).unwrap();
+            let (mut non_determinism, claim, proof_hints_pointer) =
+                prove_and_get_non_determinism_and_claim(program, &stream, nd, &stark);
+            let claim_pointer = BFieldElement::new(1 << 30);
+            encode_to_memory(&mut non_determinism.ram, claim_pointer, &claim);
+            let snippet = StarkVerify {
+                stark,
+                memory_layout: MemoryLayout::conventional_static(),
+            };
+            let init_stack = [
+                snippet.init_stack_for_isolated_run(),
+                vec![claim_pointer, BFieldElement::ZERO, proof_hints_pointer],
+            ]
+            .concat();
+            let program = crate::test_helpers::prepend_program_with_stack_setup(
+                &init_stack,
+                &Program::new(&snippet.link_for_isolated_run()),
+            );
+            let profile = crate::generate_full_profile(
+                name,
+                program,
+                &PublicInput::new(claim.input.clone()),
+                &non_determinism,
+            );
+            println!(
+                "log2 |D| = {log2_d}, proof size {}\n{profile}",
+                non_determinism.ram.len()
+            );
+        }
+    }
+
     #[macro_rules_attr::apply(test)]
     fn transcript_with_obligations_ends_in_the_rust_verifiers_sponge_state() {
         let stark = Stark::default();
