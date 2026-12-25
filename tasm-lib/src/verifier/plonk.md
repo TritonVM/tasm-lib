@@ -37,9 +37,9 @@ list of the following 1,033 elements of 𝔼, in this order, as the Rust
 verifier `Verifier::verify` computes them from c and π:
 
 1. the out-of-domain main row and auxiliary row at the out-of-domain point z,
-   and those at z·g for the generator g of the trace domain, 379 + 88 + 379 + 88
+   and those at z·g for the generator g of the trace domain, 385 + 96 + 385 + 96
    elements;
-2. the challenges, `Challenges::COUNT` = 63 elements;
+2. the challenges, `Challenges::COUNT` = 65 elements;
 3. the quotient weight α;
 4. the inverses of the four zerofiers at z: initial, consistency, transition
    and terminal;
