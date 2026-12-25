@@ -10,7 +10,7 @@ use crate::hashing::algebraic_hasher::sample_scalar_one::SampleScalarOne;
 use crate::hashing::algebraic_hasher::sample_scalars::SampleScalars;
 use crate::prelude::*;
 
-/// _ [x] → _ b, with b = 1 if x lies outside the base field, 0 otherwise.
+/// `_ [x] → _ b`, with b = 1 if x lies outside the base field, 0 otherwise.
 fn outside_base_field() -> Vec<LabelledInstruction> {
     triton_asm!(pop 1 push 0 eq swap 1 push 0 eq mul push 0 eq)
 }
