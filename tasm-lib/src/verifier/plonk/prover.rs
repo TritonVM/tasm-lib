@@ -85,8 +85,13 @@ pub struct Circuit {
     /// The gates, in rows `num_input_rows..`.
     gates: Vec<Gate>,
 
-    /// The number of variables: the inputs, then the gate outputs.
+    /// The number of variables: the inputs, then the gate outputs and
+    /// `zero`.
     num_vars: usize,
+
+    /// The variable of the input cells beyond the input, which the last gate
+    /// sets to 0.
+    zero: usize,
 }
 
 /// The index of the input of the circuit that `node` reads, if any.
@@ -237,12 +242,25 @@ impl Circuit {
             wires: [Some(result_var), None, None],
         });
 
+        // The input cells beyond the input hold the variable `zero`, which
+        // this gate sets to 0. Otherwise they would be free, and a free cell
+        // of copy j at input index t ≥ NUM_INPUTS would enter the input
+        // accumulator with the power r^(NUM_INPUTS·j + t), the power of input
+        // t - NUM_INPUTS of copy j + 1.
+        let zero = b.num_vars;
+        b.num_vars += 1;
+        b.gates.push(Gate {
+            q: [bfe!(0), bfe!(1), bfe!(0), bfe!(0), bfe!(0)],
+            wires: [Some(zero), None, None],
+        });
+
         let num_input_rows = NUM_INPUTS.div_ceil(3);
         let circuit = Self {
             log2_n,
             num_input_rows,
             gates: b.gates,
             num_vars: b.num_vars,
+            zero,
         };
         assert!(
             circuit.num_rows() <= circuit.n(),
@@ -265,9 +283,9 @@ impl Circuit {
     fn positions(&self) -> Vec<Option<usize>> {
         let n = self.n();
         let mut positions = vec![None; 3 * n];
-        for t in 0..NUM_INPUTS {
+        for t in 0..3 * self.num_input_rows {
             let (row, w) = input_cell(t, self.num_input_rows);
-            positions[w * n + row] = Some(t);
+            positions[w * n + row] = Some(if t < NUM_INPUTS { t } else { self.zero });
         }
         for (i, gate) in self.gates.iter().enumerate() {
             for (w, &var) in gate.wires.iter().enumerate() {
@@ -613,8 +631,8 @@ mod tests {
         let fixed = circuit.fixed_columns();
         let n = circuit.n();
         for row in 0..n - 1 {
-            if row + 1 == circuit.num_rows() {
-                continue;
+            if row + 2 == circuit.num_rows() {
+                continue; // the gate of the relation
             }
             let gate = fixed[0][row] * a[row] * b[row]
                 + fixed[1][row] * a[row]
@@ -642,6 +660,23 @@ mod tests {
                 let (w2, row2) = positions[&fixed[6 + w][row]];
                 assert_eq!(wires[w][row], wires[w2][row2]);
             }
+        }
+
+        // every input cell beyond the input is in the cycle of the zero gate
+        let zero_gate_row = circuit.num_rows() - 1;
+        assert_eq!(fixed[1][zero_gate_row], bfe!(1));
+        for t in NUM_INPUTS..3 * circuit.num_input_rows {
+            let (row, w) = input_cell(t, circuit.num_input_rows);
+            let mut p = (w, row);
+            let mut reaches_zero_gate = false;
+            for _ in 0..3 * n {
+                p = positions[&fixed[6 + p.0][p.1]];
+                reaches_zero_gate |= p == (0, zero_gate_row);
+                if p == (w, row) {
+                    break;
+                }
+            }
+            assert!(reaches_zero_gate, "input cell {t}");
         }
     }
 }
