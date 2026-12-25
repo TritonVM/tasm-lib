@@ -9,3 +9,4 @@
 
 pub mod air_inputs;
 pub mod checks;
+pub mod prover;

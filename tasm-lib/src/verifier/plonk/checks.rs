@@ -37,7 +37,7 @@ pub const COSET_GENERATOR: u64 = 7;
 
 /// Index of each value in the list of values: `W(ζ)`, `Z(ζ)`, `Z(ζω)`,
 /// `P(ζ)`.
-mod val {
+pub mod val {
     pub const fn wire(j: usize, w: usize) -> usize {
         3 * j + w
     }
@@ -621,6 +621,29 @@ mod tests {
         }
     }
 
+    /// The memory of the records of inputs `x` and binding words `deep`, and
+    /// of the values.
+    fn memory(
+        deep: &[[BFieldElement; 10]],
+        x: &[Vec<XFieldElement>],
+        values: &[XFieldElement],
+    ) -> std::collections::HashMap<BFieldElement, BFieldElement> {
+        let mut ram = std::collections::HashMap::new();
+        for (j, d) in deep.iter().enumerate() {
+            for (t, &w) in d.iter().enumerate() {
+                ram.insert(bfe!(RECORDS[j] + (record::BINDING + t) as u64), w);
+            }
+            for k in 0..4 {
+                ram.insert(bfe!(RECORDS[j] + k as u64), bfe!(row_address(j, k)));
+            }
+            for (t, x) in x[j].iter().enumerate() {
+                write_xfes(&mut ram, input_address(j, t), &[*x]);
+            }
+        }
+        write_xfes(&mut ram, VALUES, values);
+        ram
+    }
+
     /// An instance whose values satisfy the six checks.
     fn instance(seed: u64) -> Instance {
         let num_inputs = NUM_INPUTS;
@@ -711,19 +734,7 @@ mod tests {
             values[t] = c / zh;
         }
 
-        let mut ram = std::collections::HashMap::new();
-        for (j, d) in deep.iter().enumerate() {
-            for (t, &w) in d.iter().enumerate() {
-                ram.insert(bfe!(RECORDS[j] + (record::BINDING + t) as u64), w);
-            }
-            for k in 0..4 {
-                ram.insert(bfe!(RECORDS[j] + k as u64), bfe!(row_address(j, k)));
-            }
-            for (t, x) in x[j].iter().enumerate() {
-                write_xfes(&mut ram, input_address(j, t), &[*x]);
-            }
-        }
-        write_xfes(&mut ram, VALUES, &values);
+        let ram = memory(&deep, &x, &values);
         let tokens = [root_w, root_z]
             .iter()
             .flat_map(|d| d.values().into_iter().rev())
@@ -820,5 +831,60 @@ mod tests {
             &instance.nd,
         );
         println!("{profile}");
+    }
+
+    /// The proof of the prover for the AIR relations of two proofs of
+    /// different programs passes, and the snippet writes the obligations of
+    /// the prover's witnesses.
+    #[test]
+    fn a_proof_of_the_prover_passes() {
+        use super::super::air_inputs::AirInputs;
+        use super::super::prover;
+
+        let stark = Stark::default();
+        let inputs = [
+            triton_program!(read_io 1 push 2 mul write_io 1 halt),
+            triton_program!(read_io 1 push 3 add write_io 1 halt),
+        ]
+        .map(|program| {
+            let input = PublicInput::new(bfe_vec![21]);
+            let (_, claim, proof) =
+                triton_vm::prove_program(program, input, NonDeterminism::default()).unwrap();
+            AirInputs::of(&stark, &claim, &proof).unwrap()
+        });
+
+        let circuit = prover::Circuit::new(14);
+        let mut snippet = PlonkChecks {
+            log2_n: 14,
+            log2_domain_length: 17,
+            domain_offset: bfe!(7),
+            degree_bound_dy: 1 << 17,
+            root_p: Digest::default(),
+        };
+        snippet.root_p = prover::fixed_root(&snippet, &circuit);
+        let proof = prover::prove(&snippet, &circuit, [&inputs[0], &inputs[1]], [0; 32]);
+
+        let deep = inputs.each_ref().map(|i| i.binding_words());
+        let x = inputs.each_ref().map(|i| i.inputs());
+        let nd = NonDeterminism::new(proof.tokens()).with_ram(memory(&deep, &x, &proof.values));
+        let stream = run(&snippet, nd).unwrap();
+        let obligations = proof
+            .witnesses
+            .iter()
+            .map(|w| {
+                let m = w.points.len() as u32;
+                w.obligation(snippet.degree_bound_dy + m).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(Obligation::stream(&obligations), stream);
+
+        // a proof for a changed input fails
+        let mut changed = inputs[1].clone();
+        changed.quotient_value += bfe!(1);
+        let proof = prover::prove(&snippet, &circuit, [&inputs[0], &changed], [0; 32]);
+        let x = [inputs[0].inputs(), changed.inputs()];
+        let nd = NonDeterminism::new(proof.tokens()).with_ram(memory(&deep, &x, &proof.values));
+        let err = run(&snippet, nd).unwrap_err();
+        assert!(err.contains(&ERROR_ID.to_string()), "{err}");
     }
 }
