@@ -28,9 +28,11 @@ use crate::verifier::claim::shared::claim_type;
 use crate::verifier::master_table::divide_out_zerofiers::DivideOutZerofiers;
 use crate::verifier::master_table::verify_table_rows::ColumnType;
 use crate::verifier::master_table::verify_table_rows::VerifyTableRows;
+use crate::verifier::master_table::zerofiers_inverse::ZerofiersInverse;
 use crate::verifier::obligations::ObligationRounds;
 use crate::verifier::out_of_domain_points::OodPoint;
 use crate::verifier::out_of_domain_points::OutOfDomainPoints;
+use crate::verifier::plonk::air_inputs::record;
 use crate::verifier::sample_outside_base_field::SampleScalarOutsideBaseField;
 use crate::verifier::stir;
 use crate::verifier::stir::DeriveStirFromStark;
@@ -61,6 +63,12 @@ pub(crate) const NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS: usize = 19;
 pub struct StarkVerify {
     stark: Stark,
     memory_layout: MemoryLayout,
+
+    /// Whether the verifier defers the AIR: instead of checking the AIR
+    /// relation, it writes the relation's input to a record, see
+    /// [`plonk::air_inputs`](super::plonk::air_inputs), whose address is a
+    /// fourth argument.
+    defer_air: bool,
 }
 
 impl StarkVerify {
@@ -71,6 +79,7 @@ impl StarkVerify {
         Self {
             stark,
             memory_layout: MemoryLayout::conventional_static(),
+            defer_air: false,
         }
     }
 
@@ -78,12 +87,24 @@ impl StarkVerify {
         Self {
             stark,
             memory_layout: MemoryLayout::conventional_dynamic(),
+            defer_air: false,
         }
     }
     /// The words of memory that this snippet reads at `*proof_hints` when it
     /// verifies the given (claim, proof) pair. The caller writes them to memory
     /// with [`ProofHints::write_to_memory`], anywhere in page 0, and passes
     /// their address.
+    /// The verifier that defers the AIR: it takes the address of a record
+    /// as a fourth argument, `_ *claim *proof *proof_hints *air_record`, and
+    /// writes the input of the AIR relation there instead of checking the
+    /// relation, see [`plonk::air_inputs`](super::plonk::air_inputs). It
+    /// accepts a proof if the Rust verifier accepts it or if only the AIR
+    /// relation fails; the caller must check the relation.
+    pub fn deferring_air(mut self) -> Self {
+        self.defer_air = true;
+        self
+    }
+
     pub fn proof_hints(&self, proof: &Proof, claim: &Claim) -> ProofHints {
         self.replay_rust_verifier_transcript(proof, claim).1
     }
@@ -333,6 +354,12 @@ impl BasicSnippet for StarkVerify {
             (DataType::VoidPointer, "*proof".to_string()),
             (DataType::VoidPointer, "*proof_hints".to_string()),
         ]
+        .into_iter()
+        .chain(
+            self.defer_air
+                .then(|| (DataType::VoidPointer, "*air_record".to_string())),
+        )
+        .collect()
     }
 
     fn return_values(&self) -> Vec<(DataType, String)> {
@@ -341,7 +368,8 @@ impl BasicSnippet for StarkVerify {
 
     fn entrypoint(&self) -> String {
         let memory_layout_category = self.memory_layout.label_friendly_name();
-        format!("tasmlib_verifier_stark_verify_{memory_layout_category}")
+        let defer = if self.defer_air { "_defer_air" } else { "" };
+        format!("tasmlib_verifier_stark_verify_{memory_layout_category}{defer}")
     }
 
     fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
@@ -431,10 +459,19 @@ impl BasicSnippet for StarkVerify {
             log2_power: NUM_QUOTIENT_SEGMENTS.ilog2(),
         }));
         let calculate_out_of_domain_points = library.import(Box::new(OutOfDomainPoints));
-        let divide_out_zerofiers = library.import(Box::new(DivideOutZerofiers));
-        let inner_product_quotient_summands = library.import(Box::new(HornerOfXfes {
-            length: MasterAuxTable::NUM_CONSTRAINTS,
-        }));
+        // `DivideOutZerofiers` imports `ZerofiersInverse` with its own address,
+        // and the library imports a snippet once, so the verifier that defers
+        // the AIR, which imports `ZerofiersInverse` itself, imports neither.
+        let (divide_out_zerofiers, inner_product_quotient_summands) = if self.defer_air {
+            (String::new(), String::new())
+        } else {
+            (
+                library.import(Box::new(DivideOutZerofiers)),
+                library.import(Box::new(HornerOfXfes {
+                    length: MasterAuxTable::NUM_CONSTRAINTS,
+                })),
+            )
+        };
         let horner_evaluation_of_ood_curr_row_quot_segments =
             library.import(Box::new(HornerEvaluation {
                 num_coefficients: NUM_QUOTIENT_SEGMENTS,
@@ -534,9 +571,33 @@ impl BasicSnippet for StarkVerify {
         // _ *p_iter - - - *quot_cw_ws - dom_gen [out_of_domain_curr_row] trace_domain_len *proof_iter *curr_main *curr_aux *next_main *next_aux
         // AFTER:
         // _ *p_iter - - - *quot_cw_ws - dom_gen [out_of_domain_curr_row] trace_domain_len *air_evaluation_result
+        // The pieces of the verifier that defers the AIR; see
+        // `plonk::air_inputs::record` for the record they write.
+        let air_record_alloc = self.defer_air.then(|| library.kmalloc(1));
+        let load_air_record = |offset: usize| {
+            let alloc = air_record_alloc.unwrap();
+            triton_asm!(push {alloc.read_address()} read_mem 1 pop 1 addi {offset})
+        };
+        let store_air_record = match air_record_alloc {
+            Some(alloc) => triton_asm!(push {alloc.write_address()} write_mem 1 pop 1),
+            None => vec![],
+        };
         let ood_pointers_alloc = library.kmalloc(NUM_OOD_ROWS_WO_QUOTIENT);
         let proof_hints_alloc = library.kmalloc(1);
         let evaluate_air_and_store_ood_pointers = match self.memory_layout {
+            _ if self.defer_air => triton_asm! {
+                // _ ... trace_domain_len *proof_iter *curr_main *curr_aux *next_main *next_aux
+                dup 3 dup 3 dup 3 dup 3
+                push {ood_pointers_alloc.write_address()}
+                write_mem {ood_pointers_alloc.num_words()}
+                pop 1
+                dup 3 dup 3 dup 3 dup 3
+                {&load_air_record(record::ROW_POINTERS)}
+                write_mem 4 pop 1
+                pop 5
+                push 0
+                // _ ... trace_domain_len 0
+            },
             MemoryLayout::Static(static_layout) => {
                 let static_eval =
                     library.import(Box::new(AirConstraintEvaluation::new_static(static_layout)));
@@ -603,6 +664,68 @@ impl BasicSnippet for StarkVerify {
 
             // _
         );
+
+        let zerofiers_inverse_alloc = self
+            .defer_air
+            .then(|| library.kmalloc(ZerofiersInverse::array_size().try_into().unwrap()));
+        let divide_out_zerofiers = match zerofiers_inverse_alloc {
+            // _ *air_evaluation_result [out_of_domain_curr_row] trace_domain_len dom_gen
+            // -> _ *air_evaluation_result
+            Some(alloc) => {
+                let zerofiers_inverse = library.import(Box::new(ZerofiersInverse {
+                    zerofiers_inverse_write_address: alloc.write_address(),
+                }));
+                triton_asm!(
+                    call {zerofiers_inverse}
+                    push {alloc.write_address() + bfe!(11)}
+                    read_mem 5 read_mem 5 read_mem 2 pop 1
+                    {&load_air_record(record::ZEROFIER_INVERSES)}
+                    write_mem 5 write_mem 5 write_mem 2 pop 1
+                )
+            }
+            None => triton_asm!(call {
+                divide_out_zerofiers
+            }),
+        };
+        // _ [sum_of_evaluated_out_of_domain_quotient_segments] *quot_cw_ws *quotient_summands -> _
+        let check_quotient = if self.defer_air {
+            let copy_challenges = (0..3 * Challenges::COUNT)
+                .step_by(5)
+                .flat_map(|w| {
+                    let n = (3 * Challenges::COUNT - w).min(5);
+                    triton_asm!(
+                        push {challenges_ptr + bfe!((w + n - 1) as u64)}
+                        read_mem {n} pop 1
+                        pick {n}
+                        write_mem {n}
+                    )
+                })
+                .collect::<Vec<_>>();
+            triton_asm!(
+                pop 1
+                addi 2 read_mem 3 pop 1
+                {&load_air_record(record::ALPHA)} write_mem 3 pop 1
+                {&load_air_record(record::QUOTIENT_VALUE)} write_mem 3 pop 1
+                {&load_air_record(record::CHALLENGES)}
+                {&copy_challenges}
+                pop 1
+            )
+        } else {
+            triton_asm!(
+                call {inner_product_quotient_summands}
+                {&assert_top_two_xfes_eq}
+            )
+        };
+        // _ *beqd_ws -> _ *beqd_ws, with the first three weights copied
+        let record_binding = if self.defer_air {
+            triton_asm!(
+                push 0 dup 1 addi 8 read_mem 5 read_mem 4 pop 1
+                {&load_air_record(record::BINDING)}
+                write_mem 5 write_mem 5 pop 1
+            )
+        } else {
+            vec![]
+        };
 
         let main_loop_label = format!("{entrypoint}_main_loop");
         let main_loop_body = triton_asm!(
@@ -820,6 +943,7 @@ impl BasicSnippet for StarkVerify {
         triton_asm!(
             {entrypoint}:
                 sponge_init
+                {&store_air_record}
                 // _ *claim *proof *proof_hints
 
                 push {proof_hints_alloc.write_address()} write_mem 1 pop 1
@@ -969,7 +1093,7 @@ impl BasicSnippet for StarkVerify {
                 swap 5
                 // _ *b_mr *p_iter *oodpnts *fri *e_mr *quot_cw_ws *quot_mr *air_evaluation_result [out_of_domain_curr_row] trace_domain_len dom_gen
 
-                call {divide_out_zerofiers}
+                {&divide_out_zerofiers}
                 // _ *b_mr *p_iter *oodpnts *fri *e_mr *quot_cw_ws *quot_mr *quotient_summands
 
                 {&put_ood_row_pointers_back_on_stack}
@@ -1029,15 +1153,13 @@ impl BasicSnippet for StarkVerify {
                 pick 8 pick 6
                 // _ *b_mr *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr [sum_of_evaluated_out_of_domain_quotient_segments] *quot_cw_ws *quotient_summands
 
-                call {inner_product_quotient_summands}
-                // _ *b_mr *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr [sum_of_evaluated_out_of_domain_quotient_segments] [out_of_domain_quotient_value]
-
-                /* Verify quotient's segments */
-                {&assert_top_two_xfes_eq}
+                /* Verify quotient's segments, or record the quotient's value */
+                {&check_quotient}
                 // _ *b_mr *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr
 
                 /* Fiat-shamir 2 */
                 call {sample_beqd_weights}
+                {&record_binding}
                 {&beqd_powers}
                 hint beqd_weights = stack[0]
                 // _ *b_mr *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *beqd_ws
@@ -1440,6 +1562,7 @@ pub mod tests {
         let snippet = StarkVerify {
             stark,
             memory_layout: MemoryLayout::conventional_dynamic(),
+            defer_air: false,
         };
         let mut nondeterminism = NonDeterminism::new(vec![]);
         snippet.update_nondeterminism(&mut nondeterminism, &proof, &claim_for_proof);
@@ -1486,6 +1609,7 @@ pub mod tests {
         let snippet = StarkVerify {
             stark: Stark::default().with_ldt_choice(LdtChoice::Stir),
             memory_layout: MemoryLayout::conventional_static(),
+            defer_air: false,
         };
         let init_stack = [
             snippet.init_stack_for_isolated_run(),
@@ -1570,6 +1694,7 @@ pub mod tests {
             let snippet = StarkVerify {
                 stark,
                 memory_layout: layout,
+                defer_air: false,
             };
 
             let mut library = Library::with_preallocated_memory(claim_size);
@@ -1628,6 +1753,7 @@ pub mod tests {
         let snippet = StarkVerify {
             stark,
             memory_layout: layout,
+            defer_air: false,
         };
         let mut init_stack = [
             snippet.init_stack_for_isolated_run(),
@@ -1748,6 +1874,139 @@ pub mod tests {
             non_determinism,
             None,
         )
+    }
+
+    /// Run the verifier that defers the AIR on `proof`, with the record at
+    /// `record`, and return the inputs of the AIR relation that it leaves in
+    /// memory, in the order of `AirInputs::inputs`, and the binding words.
+    fn run_deferring_verifier(
+        stark: Stark,
+        claim: &Claim,
+        proof: &Proof,
+    ) -> Result<(Vec<XFieldElement>, Vec<BFieldElement>), RustShadowError> {
+        use crate::verifier::plonk::air_inputs::*;
+
+        let record = bfe!(1_u64 << 40);
+        let snippet = StarkVerify::new_with_static_layout(stark).deferring_air();
+        let mut non_determinism = NonDeterminism::default();
+        snippet.update_nondeterminism(&mut non_determinism, proof, claim);
+        let proof_hints_pointer =
+            write_proof_and_hints(&snippet, &mut non_determinism.ram, proof, claim);
+        let (claim_pointer, claim_size) =
+            insert_claim_into_static_memory(&mut non_determinism.ram, claim);
+        let mut stack = [
+            snippet.init_stack_for_isolated_run(),
+            vec![claim_pointer, bfe!(0), proof_hints_pointer, record],
+        ]
+        .concat();
+        let code = snippet.link_for_isolated_run_populated_static_memory(claim_size);
+        let vm_state = execute_test(
+            &code,
+            &mut stack,
+            snippet.stack_diff(),
+            vec![],
+            non_determinism,
+            None,
+        )?;
+        let word = |address: BFieldElement| vm_state.ram.get(&address).copied().unwrap_or_default();
+        let xfes = |start: BFieldElement, len: usize| {
+            (0..len)
+                .map(|i| {
+                    let a = start + bfe!(3 * i as u64);
+                    XFieldElement::new([word(a), word(a + bfe!(1)), word(a + bfe!(2))])
+                })
+                .collect::<Vec<_>>()
+        };
+        let pointer = |i: usize| word(record + bfe!((record::ROW_POINTERS + i) as u64));
+        let inputs = [
+            xfes(pointer(3), NUM_MAIN),
+            xfes(pointer(2), NUM_AUX),
+            xfes(pointer(1), NUM_MAIN),
+            xfes(pointer(0), NUM_AUX),
+            xfes(record + bfe!(record::TAIL as u64), NUM_TAIL),
+        ]
+        .concat();
+        let binding = (0..10)
+            .map(|i| word(record + bfe!((record::BINDING + i) as u64)))
+            .collect();
+        Ok((inputs, binding))
+    }
+
+    /// The AIR relation for the input of `AirInputs`, evaluated with the Rust
+    /// evaluation of the constraints: `Σ_i α^i C_i Z⁻¹_type(i) - Q`.
+    fn air_relation_residue(
+        inputs: &crate::verifier::plonk::air_inputs::AirInputs,
+    ) -> XFieldElement {
+        use ndarray::Array1;
+        use triton_vm::challenges::Challenges;
+        use triton_vm::table::auxiliary_table::Evaluable;
+        let row = |r: &[XFieldElement]| Array1::from(r.to_vec());
+        let (cm, ca, nm, na) = (
+            row(&inputs.curr_main),
+            row(&inputs.curr_aux),
+            row(&inputs.next_main),
+            row(&inputs.next_aux),
+        );
+        let challenges = Challenges {
+            challenges: inputs.challenges.clone().try_into().unwrap(),
+        };
+        let types = [
+            MasterAuxTable::evaluate_initial_constraints(cm.view(), ca.view(), &challenges),
+            MasterAuxTable::evaluate_consistency_constraints(cm.view(), ca.view(), &challenges),
+            MasterAuxTable::evaluate_transition_constraints(
+                cm.view(),
+                ca.view(),
+                nm.view(),
+                na.view(),
+                &challenges,
+            ),
+            MasterAuxTable::evaluate_terminal_constraints(cm.view(), ca.view(), &challenges),
+        ];
+        let summands = types
+            .iter()
+            .zip(inputs.zerofier_inverses)
+            .flat_map(|(cs, z)| cs.iter().map(move |&c| c * z));
+        let mut power = xfe!(1);
+        let mut sum = xfe!(0);
+        for s in summands {
+            sum += power * s;
+            power *= inputs.alpha;
+        }
+        sum - inputs.quotient_value
+    }
+
+    #[macro_rules_attr::apply(test)]
+    fn deferring_verifier_records_the_inputs_of_the_air_relation() {
+        use crate::verifier::plonk::air_inputs::AirInputs;
+
+        let stark = Stark::default();
+        let program = triton_program!(read_io 1 push 2 mul write_io 1 halt);
+        let input = PublicInput::new(bfe_vec![21]);
+        let (_, claim, proof) =
+            triton_vm::prove_program(program, input, NonDeterminism::default()).unwrap();
+        let (with_obligations_claim, with_obligations_proof) = proof_with_obligations(stark);
+        for (claim, proof) in [
+            (claim, proof),
+            (with_obligations_claim, with_obligations_proof),
+        ] {
+            let expected = AirInputs::of(&stark, &claim, &proof).unwrap();
+            assert_eq!(xfe!(0), air_relation_residue(&expected));
+            let (inputs, binding) = run_deferring_verifier(stark, &claim, &proof).unwrap();
+            let mismatches = expected
+                .inputs()
+                .iter()
+                .zip(&inputs)
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>();
+            assert!(
+                mismatches.is_empty(),
+                "mismatches at {:?}",
+                &mismatches[..mismatches.len().min(20)]
+            );
+            assert_eq!(expected.binding_words().to_vec(), binding);
+        }
     }
 
     /// A proof of a program that writes one direct obligation of width 2 and
@@ -2033,6 +2292,7 @@ pub mod tests {
             let snippet = StarkVerify {
                 stark,
                 memory_layout: MemoryLayout::conventional_static(),
+                defer_air: false,
             };
             let init_stack = [
                 snippet.init_stack_for_isolated_run(),
@@ -2223,6 +2483,7 @@ pub mod tests {
         let stark_verify = StarkVerify {
             stark: *stark,
             memory_layout: MemoryLayout::conventional_static(),
+            defer_air: false,
         };
 
         // Verify nd-digest count
@@ -2392,6 +2653,7 @@ mod benches {
         let snippet = StarkVerify {
             stark,
             memory_layout: MemoryLayout::conventional_static(),
+            defer_air: false,
         };
         let mut nondeterminism = NonDeterminism::new(vec![]);
         snippet.update_nondeterminism(&mut nondeterminism, &proof, &claim_for_proof);
@@ -2441,6 +2703,7 @@ mod benches {
         let snippet = StarkVerify {
             stark,
             memory_layout: MemoryLayout::conventional_static(),
+            defer_air: false,
         };
         let init_stack = [
             snippet.init_stack_for_isolated_run(),
@@ -2600,6 +2863,7 @@ mod benches {
         let snippet = StarkVerify {
             stark,
             memory_layout: mem_layout,
+            defer_air: false,
         };
 
         let init_stack = [

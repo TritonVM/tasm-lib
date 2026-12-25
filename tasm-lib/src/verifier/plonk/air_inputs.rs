@@ -1,0 +1,176 @@
+//! The input of the AIR relation of one proof, and the record in which a
+//! [`StarkVerify`](crate::verifier::stark_verify::StarkVerify) that defers the
+//! AIR leaves it.
+//!
+//! The *AIR relation* of a proof holds if
+//! `Σ_i α^i · C_i(rows, challenges) · Z⁻¹_type(i) = Q`, where `C_i` is the
+//! `i`-th constraint after degree lowering in the order of the Rust
+//! verifier, `α` the quotient weight, `Z⁻¹_type(i)` the inverse of the
+//! zerofier of the constraint's type at the out-of-domain point, and `Q` the
+//! out-of-domain value of the quotient that the verifier computes from the
+//! quotient segments. This is the check that `Verifier::verify` of triton-vm
+//! performs after reading the out-of-domain rows.
+//!
+//! The *input* of the relation is the list of extension-field elements, in
+//! this order: the current main row, the current auxiliary row, the next main
+//! row, the next auxiliary row, the challenges, `α`, the four inverse
+//! zerofiers (initial, consistency, transition, terminal), and `Q`.
+
+use anyhow::Context;
+use anyhow::Result;
+use triton_vm::arithmetic_domain::ArithmeticDomain;
+use triton_vm::challenges::Challenges;
+use triton_vm::prelude::*;
+use triton_vm::proof_stream::ProofStream;
+use triton_vm::table::NUM_QUOTIENT_SEGMENTS;
+use triton_vm::table::master_table::MasterAuxTable;
+use triton_vm::table::master_table::MasterMainTable;
+use twenty_first::math::traits::ModPowU64;
+
+/// The number of main and auxiliary columns.
+pub const NUM_MAIN: usize = MasterMainTable::NUM_COLUMNS;
+pub const NUM_AUX: usize = MasterAuxTable::NUM_COLUMNS;
+
+/// The number of elements of the input after the four rows: the challenges,
+/// `α`, the four inverse zerofiers and `Q`.
+pub const NUM_TAIL: usize = Challenges::COUNT + 6;
+
+/// The number of elements of the input.
+pub const NUM_INPUTS: usize = 2 * NUM_MAIN + 2 * NUM_AUX + NUM_TAIL;
+
+/// The words of the record that a `StarkVerify` deferring the AIR writes for
+/// one proof, by offset from the record's address.
+pub mod record {
+    use super::*;
+
+    /// Four pointers to the first element of an out-of-domain row: the next
+    /// auxiliary, the next main, the current auxiliary and the current main
+    /// row, in this order.
+    pub const ROW_POINTERS: usize = 0;
+
+    /// The three weights that the verifier samples first after the check of
+    /// the quotient, 9 words, followed by a zero word: the 10 words that the
+    /// sponge of the PLONK proof absorbs for this proof.
+    pub const BINDING: usize = 4;
+
+    /// The tail of the input, [`NUM_TAIL`] extension-field elements: the
+    /// challenges, `α`, the inverse zerofiers and `Q`.
+    pub const TAIL: usize = BINDING + 10;
+    pub const CHALLENGES: usize = TAIL;
+    pub const ALPHA: usize = CHALLENGES + 3 * Challenges::COUNT;
+    pub const ZEROFIER_INVERSES: usize = ALPHA + 3;
+    pub const QUOTIENT_VALUE: usize = ZEROFIER_INVERSES + 12;
+
+    /// The number of words of a record.
+    pub const SIZE: usize = QUOTIENT_VALUE + 3;
+}
+
+/// The input of the AIR relation of one proof, and the binding words of its
+/// transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AirInputs {
+    pub curr_main: Vec<XFieldElement>,
+    pub curr_aux: Vec<XFieldElement>,
+    pub next_main: Vec<XFieldElement>,
+    pub next_aux: Vec<XFieldElement>,
+    pub challenges: Vec<XFieldElement>,
+    pub alpha: XFieldElement,
+    pub zerofier_inverses: [XFieldElement; 4],
+    pub quotient_value: XFieldElement,
+    pub binding: [XFieldElement; 3],
+}
+
+impl AirInputs {
+    /// Replay the transcript of the Rust verifier on `claim` and `proof` up to
+    /// the first weights after the check of the quotient, and collect the
+    /// input. Does not check the AIR relation.
+    pub fn of(stark: &Stark, claim: &Claim, proof: &Proof) -> Result<Self> {
+        let mut proof_stream = ProofStream::try_from(proof)?;
+        proof_stream.alter_fiat_shamir_state_with(claim);
+        let log2_padded_height = proof_stream.dequeue()?.try_into_log2_padded_height()?;
+        let padded_height = 1_usize
+            .checked_shl(log2_padded_height)
+            .context("padded height")?;
+        let trace_domain_len = stark.trace_domain_len(padded_height)?;
+
+        proof_stream.dequeue()?.try_into_merkle_root()?;
+        let weights = proof_stream.sample_scalars(Challenges::SAMPLE_COUNT);
+        let challenges = Challenges::new(weights, claim);
+        proof_stream.dequeue()?.try_into_merkle_root()?;
+        let alpha = proof_stream.sample_scalars(1)[0];
+        proof_stream.dequeue()?.try_into_merkle_root()?;
+
+        let generator = ArithmeticDomain::generator_for_length(trace_domain_len as u64)?;
+        let z = Stark::sample_out_of_domain_point(&mut proof_stream);
+        let curr_main = proof_stream.dequeue()?.try_into_out_of_domain_main_row()?;
+        let curr_aux = proof_stream.dequeue()?.try_into_out_of_domain_aux_row()?;
+        let next_main = proof_stream.dequeue()?.try_into_out_of_domain_main_row()?;
+        let next_aux = proof_stream.dequeue()?.try_into_out_of_domain_aux_row()?;
+        let segments_p = proof_stream
+            .dequeue()?
+            .try_into_out_of_domain_quot_segments()?;
+        let segments_r = proof_stream
+            .dequeue()?
+            .try_into_out_of_domain_quot_segments()?;
+        let horner = |segments: &[XFieldElement], x: XFieldElement| {
+            segments.iter().rev().fold(xfe!(0), |acc, &s| acc * x + s)
+        };
+        let quotient_value = horner(&segments_p[..], z) + horner(&segments_r[..], z * Stark::ZETA);
+        let binding = proof_stream.sample_scalars(3).try_into().unwrap();
+
+        let consistency = (z.mod_pow_u64(trace_domain_len as u64) - bfe!(1)).inverse();
+        let except_last_row = z - generator.inverse();
+        let zerofier_inverses = [
+            (z - bfe!(1)).inverse(),
+            consistency,
+            except_last_row * consistency,
+            except_last_row.inverse(),
+        ];
+        debug_assert_eq!(NUM_QUOTIENT_SEGMENTS, segments_p.len());
+
+        Ok(Self {
+            curr_main: curr_main.to_vec(),
+            curr_aux: curr_aux.to_vec(),
+            next_main: next_main.to_vec(),
+            next_aux: next_aux.to_vec(),
+            challenges: challenges.challenges.to_vec(),
+            alpha,
+            zerofier_inverses,
+            quotient_value,
+            binding,
+        })
+    }
+
+    /// The tail of the input: the challenges, `α`, the inverse zerofiers and
+    /// `Q`.
+    pub fn tail(&self) -> Vec<XFieldElement> {
+        [
+            self.challenges.clone(),
+            vec![self.alpha],
+            self.zerofier_inverses.to_vec(),
+            vec![self.quotient_value],
+        ]
+        .concat()
+    }
+
+    /// The input, in the order of the [module documentation](self).
+    pub fn inputs(&self) -> Vec<XFieldElement> {
+        [
+            self.curr_main.clone(),
+            self.curr_aux.clone(),
+            self.next_main.clone(),
+            self.next_aux.clone(),
+            self.tail(),
+        ]
+        .concat()
+    }
+
+    /// The 10 words that the sponge of the PLONK proof absorbs for this proof.
+    pub fn binding_words(&self) -> [BFieldElement; 10] {
+        let mut words = [bfe!(0); 10];
+        for (i, x) in self.binding.iter().enumerate() {
+            words[3 * i..3 * i + 3].copy_from_slice(&x.coefficients);
+        }
+        words
+    }
+}
