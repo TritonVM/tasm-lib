@@ -96,7 +96,7 @@ const ERROR_ID: usize = 720;
 /// AFTER:  _
 /// ```
 ///
-/// `*record_i` is the [record](super::air_inputs::record) of inner proof
+/// `*record_i` is the [record] of inner proof
 /// `i`, and `*values` points to the [`val::COUNT`] values of the
 /// obligations, extension-field elements. Copy `i` of the circuit has the
 /// input of the AIR relation of inner proof `i` followed by the blinder of
