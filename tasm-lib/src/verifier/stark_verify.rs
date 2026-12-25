@@ -1826,6 +1826,126 @@ pub mod tests {
         (program, input, witnesses, obligations)
     }
 
+    /// Direct obligations of widths 1 to 11, whose rows have every length
+    /// modulo the rate of Tip5, so that every leaf loop of the openings runs:
+    /// the loops by width up to 10, and the loops by remainder for width 11.
+    /// The columns of even width have two points, the others one, and all
+    /// columns share their first point, so that the tasm verifier groups equal
+    /// points. Each obligation declares the degree bound d + m, so that every
+    /// degree correction is the identity. A changed opened value and a changed
+    /// value of an obligation make both verifiers reject.
+    #[macro_rules_attr::apply(test)]
+    fn direct_obligations_of_every_row_length_modulo_the_rate() {
+        let stark = Stark::default();
+        let mut rng = StdRng::seed_from_u64(0x0b2);
+        let widths = 1..=11_u32;
+        let (zeta, eta) = (rng.random::<XFieldElement>(), rng.random());
+        let points = widths
+            .clone()
+            .map(|w| {
+                if w % 2 == 0 {
+                    vec![zeta, eta]
+                } else {
+                    vec![zeta]
+                }
+            })
+            .collect_vec();
+        let dummies = widths
+            .clone()
+            .zip(&points)
+            .map(|(width, points)| Obligation {
+                root: Digest::default(),
+                domain_offset: bfe!(7),
+                log2_domain_length: 0,
+                degree_bound: 0,
+                width,
+                points: points.clone(),
+                values: vec![xfe!(0); width as usize * points.len()],
+            })
+            .collect_vec();
+        let stream_len = Obligation::stream(&dummies).len();
+        let program =
+            Program::from_code(&("read_io 1 write_pcs 1 ".repeat(stream_len) + "halt")).unwrap();
+        let (aet, _) = VM::trace_execution(
+            program.clone(),
+            PublicInput::new(vec![bfe!(0); stream_len]),
+            [].into(),
+        )
+        .unwrap();
+        let ldt = stark.ldt(aet.padded_height()).unwrap();
+        let log2_d = ldt.initial_domain().len().ilog2();
+        let d = stark.ldt_degree_bound(&*ldt);
+        let witnesses = widths
+            .zip(points)
+            .map(|(width, points)| ObligationWitness {
+                coefficients: (0..width)
+                    .map(|_| (0..d).map(|_| rng.random()).collect())
+                    .collect(),
+                domain_offset: bfe!(7),
+                log2_domain_length: log2_d,
+                points,
+            })
+            .collect_vec();
+        let obligations = witnesses
+            .iter()
+            .map(|w| w.obligation((d + w.points.len()) as u32).unwrap())
+            .collect_vec();
+        let input = PublicInput::new(Obligation::stream(&obligations));
+        let non_determinism = NonDeterminism::default().with_obligations(witnesses);
+        let (_, claim, proof) = triton_vm::prove_program(program, input, non_determinism).unwrap();
+        stark.verify(&claim, &proof).unwrap();
+        run_tasm_verifier(stark, &claim, &claim, &proof).unwrap();
+
+        let mut proof_stream = ProofStream::try_from(&proof).unwrap();
+        let item = proof_stream
+            .items
+            .iter_mut()
+            .find_map(|item| match item {
+                ProofItem::ObligationValues(values) => Some(values),
+                _ => None,
+            })
+            .unwrap();
+        item[0] += xfe!(1);
+        let bad_proof = Proof::from(&proof_stream);
+        assert!(stark.verify(&claim, &bad_proof).is_err());
+
+        // the honest nondeterminism, with the changed proof in memory
+        let snippet = StarkVerify::new_with_static_layout(stark);
+        let mut non_determinism = NonDeterminism::default();
+        snippet.update_nondeterminism(&mut non_determinism, &proof, &claim);
+        let proof_hints_pointer =
+            write_proof_and_hints(&snippet, &mut non_determinism.ram, &proof, &claim);
+        encode_to_memory(
+            &mut non_determinism.ram,
+            FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
+            &bad_proof,
+        );
+        let (claim_pointer, claim_size) =
+            insert_claim_into_static_memory(&mut non_determinism.ram, &claim);
+        let stack = [
+            snippet.init_stack_for_isolated_run(),
+            vec![claim_pointer, bfe!(0), proof_hints_pointer],
+        ]
+        .concat();
+        let code = snippet.link_for_isolated_run_populated_static_memory(claim_size);
+        let program =
+            crate::test_helpers::prepend_program_with_stack_setup(&stack, &Program::new(&code));
+        let error = VM::run(program, PublicInput::default(), non_determinism).unwrap_err();
+        let InstructionError::VectorAssertionFailed(_, assertion) = error.source else {
+            panic!("expected a failed vector assertion, got {error}");
+        };
+        assert_eq!(
+            Some(ObligationRounds::WRONG_ROOT),
+            assertion.id,
+            "the leaf check rejects"
+        );
+
+        let mut wrong_claim = claim.clone();
+        wrong_claim.obligations[3].values[5] += xfe!(1);
+        assert!(stark.verify(&wrong_claim, &proof).is_err());
+        assert!(run_tasm_verifier(stark, &wrong_claim, &claim, &proof).is_err());
+    }
+
     #[macro_rules_attr::apply(test)]
     fn transcript_with_obligations_ends_in_the_rust_verifiers_sponge_state() {
         let stark = Stark::default();
