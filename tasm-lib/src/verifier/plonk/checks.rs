@@ -12,7 +12,7 @@ use triton_vm::prelude::*;
 use twenty_first::math::traits::PrimitiveRootOfUnity;
 
 use super::air_inputs::NUM_AUX;
-use super::air_inputs::NUM_INPUTS;
+use super::air_inputs::NUM_CIRCUIT_INPUTS;
 use super::air_inputs::NUM_MAIN;
 use super::air_inputs::NUM_TAIL;
 use super::air_inputs::record;
@@ -99,7 +99,8 @@ const ERROR_ID: usize = 720;
 /// `*record_i` is the [record](super::air_inputs::record) of inner proof
 /// `i`, and `*values` points to the [`val::COUNT`] values of the
 /// obligations, extension-field elements. Copy `i` of the circuit has the
-/// input of the AIR relation of inner proof `i`, [`NUM_INPUTS`] elements.
+/// input of the AIR relation of inner proof `i` followed by the blinder of
+/// the record, [`NUM_CIRCUIT_INPUTS`] elements.
 /// The roots of `W` and `Z` come from the secret input, each as 5
 /// individual tokens in reverse.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
@@ -322,11 +323,16 @@ impl BasicSnippet for PlonkChecks {
             )
         };
         let binding = record::BINDING;
+        let blinder = record::BLINDER + 2;
         let transcript = format!(
             "// _ *record0 *record1 *values
              sponge_init
              push 0 push 0 push 0 push 0 dup 6 addi {binding} sponge_absorb_mem pop 1
              dup 5 addi {binding} sponge_absorb_mem pop 5
+             push 0 push 0 push 0 push 0
+             dup 5 addi {blinder} read_mem 3 pop 1
+             dup 9 addi {blinder} read_mem 3 pop 1
+             sponge_absorb
              {}
              push {} write_mem 5 write_mem 5 pop 1
              {}
@@ -357,7 +363,7 @@ impl BasicSnippet for PlonkChecks {
         // _ *record at st15
         let tail = record::TAIL;
         let rows = [NUM_AUX, NUM_MAIN, NUM_AUX, NUM_MAIN];
-        let copy = region(format!("dup 15 addi {tail}"), NUM_TAIL)
+        let copy = region(format!("dup 15 addi {tail}"), NUM_TAIL + 1)
             + &rows
                 .iter()
                 .enumerate()
@@ -389,7 +395,7 @@ impl BasicSnippet for PlonkChecks {
         );
         b.code = transcript + "\n" + &horner + "\n";
 
-        b.pow(slot::R, NUM_INPUTS as u64);
+        b.pow(slot::R, NUM_CIRCUIT_INPUTS as u64);
         b.st(slot::RHO);
         b.ld(slot::ZETA);
         b.mulc(omega);
@@ -646,7 +652,7 @@ mod tests {
 
     /// An instance whose values satisfy the six checks.
     fn instance(seed: u64) -> Instance {
-        let num_inputs = NUM_INPUTS;
+        let num_inputs = NUM_CIRCUIT_INPUTS;
         let mut rng = StdRng::seed_from_u64(seed);
         let snippet = PlonkChecks {
             log2_n: 14,
@@ -663,6 +669,11 @@ mod tests {
         let mut sponge = Tip5::init();
         sponge.absorb(deep[0]);
         sponge.absorb(deep[1]);
+        let mut blinders = [bfe!(0); 10];
+        for j in 0..COPIES {
+            blinders[3 * j..3 * j + 3].copy_from_slice(&x[j][NUM_CIRCUIT_INPUTS - 1].coefficients);
+        }
+        sponge.absorb(blinders);
         let absorb_root = |sponge: &mut Tip5, root: Digest| {
             let mut words = [bfe!(0); 10];
             words[..5].copy_from_slice(&root.values());
@@ -802,7 +813,7 @@ mod tests {
             NUM_MAIN + NUM_AUX,
             2 * NUM_MAIN + NUM_AUX,
             2 * NUM_MAIN + 2 * NUM_AUX,
-            NUM_INPUTS,
+            NUM_CIRCUIT_INPUTS,
         ];
         let inputs = starts
             .windows(2)
@@ -865,7 +876,7 @@ mod tests {
         let proof = prover::prove(&snippet, &circuit, [&inputs[0], &inputs[1]], [0; 32]);
 
         let deep = inputs.each_ref().map(|i| i.binding_words());
-        let x = inputs.each_ref().map(|i| i.inputs());
+        let x = [0, 1].map(|j| [inputs[j].inputs(), vec![proof.blinders[j]]].concat());
         let nd = NonDeterminism::new(proof.tokens()).with_ram(memory(&deep, &x, &proof.values));
         let stream = run(&snippet, nd).unwrap();
         let obligations = proof
@@ -882,7 +893,10 @@ mod tests {
         let mut changed = inputs[1].clone();
         changed.quotient_value += bfe!(1);
         let proof = prover::prove(&snippet, &circuit, [&inputs[0], &changed], [0; 32]);
-        let x = [inputs[0].inputs(), changed.inputs()];
+        let x = [
+            [inputs[0].inputs(), vec![proof.blinders[0]]].concat(),
+            [changed.inputs(), vec![proof.blinders[1]]].concat(),
+        ];
         let nd = NonDeterminism::new(proof.tokens()).with_ram(memory(&deep, &x, &proof.values));
         let err = run(&snippet, nd).unwrap_err();
         assert!(err.contains(&ERROR_ID.to_string()), "{err}");

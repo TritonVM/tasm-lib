@@ -38,6 +38,10 @@ pub const NUM_TAIL: usize = Challenges::COUNT + 6;
 /// The number of elements of the input.
 pub const NUM_INPUTS: usize = 2 * NUM_MAIN + 2 * NUM_AUX + NUM_TAIL;
 
+/// The number of inputs of one copy of the PLONK circuit: the input of the
+/// AIR relation, then the blinder.
+pub const NUM_CIRCUIT_INPUTS: usize = NUM_INPUTS + 1;
+
 /// The words of the record that a `StarkVerify` deferring the AIR writes for
 /// one proof, by offset from the record's address.
 pub mod record {
@@ -61,8 +65,12 @@ pub mod record {
     pub const ZEROFIER_INVERSES: usize = ALPHA + 3;
     pub const QUOTIENT_VALUE: usize = ZEROFIER_INVERSES + 12;
 
+    /// The blinder, an extension-field element that the verifier does not
+    /// write: the PLONK prover supplies it in memory.
+    pub const BLINDER: usize = QUOTIENT_VALUE + 3;
+
     /// The number of words of a record.
-    pub const SIZE: usize = QUOTIENT_VALUE + 3;
+    pub const SIZE: usize = BLINDER + 3;
 }
 
 /// The input of the AIR relation of one proof, and the binding words of its

@@ -7,8 +7,9 @@
 //! adds no gate. A sum of two forms with distinct variables, and a product of
 //! two forms with variables, each add one gate
 //! `q_M a b + q_L a + q_R b + q_O c + q_C = 0` whose output `c` is a new
-//! variable. Rows `0..m` hold the input, three elements per row; then come the
-//! gates, then rows with all selectors zero.
+//! variable. Rows `0..m` hold the input of the AIR relation followed by the
+//! blinder, three elements per row; then come the gates, then rows with all
+//! selectors zero. No gate reads the blinder.
 
 use itertools::Itertools;
 use num_traits::Zero;
@@ -27,7 +28,7 @@ use twenty_first::prelude::Sponge;
 
 use super::air_inputs::AirInputs;
 use super::air_inputs::NUM_AUX;
-use super::air_inputs::NUM_INPUTS;
+use super::air_inputs::NUM_CIRCUIT_INPUTS;
 use super::air_inputs::NUM_MAIN;
 use super::checks::COPIES;
 use super::checks::COSET_GENERATOR;
@@ -36,7 +37,10 @@ use super::checks::PlonkChecks;
 use super::checks::val;
 
 /// The number of random coefficients of the multiple of `X^n - 1` that
-/// blinds each wire and each accumulator.
+/// blinds each wire and each accumulator. A proof that discharges the
+/// obligations reveals each accumulator at most at the two points `x` and
+/// `ωx` of each first-round query `x` and at `ζ` and `ζω`, so at
+/// `2·(t₀ + 1)` points for `t₀` first-round queries, and the wires at fewer.
 pub const NUM_BLINDING_COEFFICIENTS: usize = 171;
 
 /// `κ·v + c`, or the constant `c` if `v` is `None`.
@@ -79,7 +83,7 @@ struct Gate {
 pub struct Circuit {
     pub log2_n: u32,
 
-    /// The number of input rows, `⌈NUM_INPUTS / 3⌉`.
+    /// The number of input rows, `⌈NUM_CIRCUIT_INPUTS / 3⌉`.
     pub num_input_rows: usize,
 
     /// The gates, in rows `num_input_rows..`.
@@ -193,7 +197,7 @@ impl Circuit {
     pub fn new(log2_n: u32) -> Self {
         let mut b = Builder {
             gates: vec![],
-            num_vars: NUM_INPUTS,
+            num_vars: NUM_CIRCUIT_INPUTS,
         };
         let mut values: Vec<Affine> = Vec::with_capacity(AIR_CIRCUIT.nodes.len());
         for &node in AIR_CIRCUIT.nodes {
@@ -244,9 +248,9 @@ impl Circuit {
 
         // The input cells beyond the input hold the variable `zero`, which
         // this gate sets to 0. Otherwise they would be free, and a free cell
-        // of copy j at input index t ≥ NUM_INPUTS would enter the input
-        // accumulator with the power r^(NUM_INPUTS·j + t), the power of input
-        // t - NUM_INPUTS of copy j + 1.
+        // of copy j at input index t ≥ NUM_CIRCUIT_INPUTS would enter the input
+        // accumulator with the power r^(NUM_CIRCUIT_INPUTS·j + t), the power of input
+        // t - NUM_CIRCUIT_INPUTS of copy j + 1.
         let zero = b.num_vars;
         b.num_vars += 1;
         b.gates.push(Gate {
@@ -254,7 +258,7 @@ impl Circuit {
             wires: [Some(zero), None, None],
         });
 
-        let num_input_rows = NUM_INPUTS.div_ceil(3);
+        let num_input_rows = NUM_CIRCUIT_INPUTS.div_ceil(3);
         let circuit = Self {
             log2_n,
             num_input_rows,
@@ -285,7 +289,7 @@ impl Circuit {
         let mut positions = vec![None; 3 * n];
         for t in 0..3 * self.num_input_rows {
             let (row, w) = input_cell(t, self.num_input_rows);
-            positions[w * n + row] = Some(if t < NUM_INPUTS { t } else { self.zero });
+            positions[w * n + row] = Some(if t < NUM_CIRCUIT_INPUTS { t } else { self.zero });
         }
         for (i, gate) in self.gates.iter().enumerate() {
             for (w, &var) in gate.wires.iter().enumerate() {
@@ -331,7 +335,7 @@ impl Circuit {
 
     /// The wires `a, b, c` of the circuit on `inputs`, on `H`.
     pub fn wires(&self, inputs: &[XFieldElement]) -> [Vec<XFieldElement>; 3] {
-        assert_eq!(NUM_INPUTS, inputs.len());
+        assert_eq!(NUM_CIRCUIT_INPUTS, inputs.len());
         let mut vars = inputs.to_vec();
         vars.resize(self.num_vars, xfe!(0));
         for gate in &self.gates {
@@ -359,6 +363,8 @@ impl Circuit {
 /// witnesses of the three obligations.
 #[derive(Debug, Clone)]
 pub struct PlonkProof {
+    /// The blinder of each copy, which memory holds in the records.
+    pub blinders: [XFieldElement; COPIES],
     pub root_w: Digest,
     pub root_z: Digest,
     pub values: Vec<XFieldElement>,
@@ -424,6 +430,7 @@ pub fn prove(
     seed: [u8; 32],
 ) -> PlonkProof {
     let mut rng = StdRng::from_seed(seed);
+    let blinders: [XFieldElement; COPIES] = std::array::from_fn(|_| rng.random());
     let n = circuit.n();
     let h = ArithmeticDomain::of_length(n).unwrap();
     let omega = h.generator();
@@ -447,6 +454,11 @@ pub fn prove(
     for input in inputs {
         sponge.absorb(input.binding_words());
     }
+    let mut blinder_words = [bfe!(0); 10];
+    for (j, b) in blinders.iter().enumerate() {
+        blinder_words[3 * j..3 * j + 3].copy_from_slice(&b.coefficients);
+    }
+    sponge.absorb(blinder_words);
     let mut absorb_root = |root: Digest| {
         let mut words = [bfe!(0); 10];
         words[..5].copy_from_slice(&root.values());
@@ -457,7 +469,8 @@ pub fn prove(
     };
 
     // round 1: wires
-    let input_values = inputs.map(|i| i.inputs());
+    let input_values =
+        std::array::from_fn::<_, COPIES, _>(|j| [inputs[j].inputs(), vec![blinders[j]]].concat());
     let wires = input_values.each_ref().map(|x| circuit.wires(x));
     let wire_values = wires.iter().flatten().collect_vec();
     let w_coefficients = wire_values.iter().map(|v| blinded(v)).collect_vec();
@@ -470,7 +483,7 @@ pub fn prove(
     let delta = g.mod_pow(3);
     let mut z = vec![xfe!(1); n];
     let mut s = vec![xfe!(0); n];
-    let rho = r.mod_pow_u64(NUM_INPUTS as u64);
+    let rho = r.mod_pow_u64(NUM_CIRCUIT_INPUTS as u64);
     let powers_of_rho = (0..COPIES as u32).map(|j| rho.mod_pow_u32(j)).collect_vec();
     let r3 = r * r * r;
     let mut omega_i = bfe!(1);
@@ -600,6 +613,7 @@ pub fn prove(
 
     let with_points = |w: ObligationWitness, points| ObligationWitness { points, ..w };
     PlonkProof {
+        blinders,
         root_w,
         root_z,
         values,
@@ -616,6 +630,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blinding_covers_the_revealed_points_of_every_padded_height() {
+        let stark = Stark::default();
+        for log2_padded_height in 8..=28 {
+            let ldt = stark.ldt(1 << log2_padded_height).unwrap();
+            let revealed = 2 * (ldt.num_first_round_queries() + 1);
+            assert!(
+                revealed <= NUM_BLINDING_COEFFICIENTS,
+                "{log2_padded_height}"
+            );
+        }
+    }
+
+    #[test]
     fn gates_and_wiring_hold_on_random_inputs_that_satisfy_nothing() {
         // the last gate asserts the relation; all others hold for any input
         let circuit = Circuit::new(14);
@@ -626,7 +653,7 @@ mod tests {
             circuit.num_rows()
         );
         let mut rng = StdRng::seed_from_u64(0);
-        let inputs = (0..NUM_INPUTS).map(|_| rng.random()).collect_vec();
+        let inputs = (0..NUM_CIRCUIT_INPUTS).map(|_| rng.random()).collect_vec();
         let [a, b, c] = circuit.wires(&inputs);
         let fixed = circuit.fixed_columns();
         let n = circuit.n();
@@ -665,7 +692,7 @@ mod tests {
         // every input cell beyond the input is in the cycle of the zero gate
         let zero_gate_row = circuit.num_rows() - 1;
         assert_eq!(fixed[1][zero_gate_row], bfe!(1));
-        for t in NUM_INPUTS..3 * circuit.num_input_rows {
+        for t in NUM_CIRCUIT_INPUTS..3 * circuit.num_input_rows {
             let (row, w) = input_cell(t, circuit.num_input_rows);
             let mut p = (w, row);
             let mut reaches_zero_gate = false;
