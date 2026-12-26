@@ -26,9 +26,9 @@ the construction is the theorem of section [Soundness](#soundness).
   Z_H := Xⁿ − 1 its vanishing polynomial.
 - L₀ and L_{n−1} are the Lagrange polynomials of H at 1 and at ω^{n−1}:
   L₀ = Z_H/(n(X − 1)) and L_{n−1} = ω^{n−1} Z_H/(n(X − ω^{n−1})).
-- D, d_y, δ and ℓ are the domain of the low-degree test, the degree bound of
-  its code, the radius and the list size of the proof of V₂, as in the
-  chapter Obligation Soundness of triton-vm.
+- D, d_y and δ are the domain of the low-degree test of the proof of V₂, the
+  degree bound of its code and its radius, as in the chapter Obligation
+  Soundness of triton-vm; ρ := d_y/|D| = 1/4 is the rate of that code.
 
 ## The Relation
 
@@ -36,12 +36,12 @@ Let π be a proof of Triton VM for a claim c. The *input* x(π) of π is the
 list of the following 1,033 elements of 𝔼, in this order, as the Rust
 verifier `Verifier::verify` computes them from c and π:
 
-1. the out-of-domain main row and auxiliary row at the out-of-domain point z,
-   and those at z·g for the generator g of the trace domain, 385 + 96 + 385 + 96
+1. the out-of-domain main row and auxiliary row at the out-of-domain point ξ,
+   and those at ξ·g for the generator g of the trace domain, 385 + 96 + 385 + 96
    elements;
 2. the challenges, `Challenges::COUNT` = 65 elements;
 3. the quotient weight α;
-4. the inverses of the four zerofiers at z: initial, consistency, transition
+4. the inverses of the four zerofiers at ξ: initial, consistency, transition
    and terminal;
 5. the out-of-domain value Q of the quotient, which the verifier computes from
    the out-of-domain quotient segments.
@@ -53,7 +53,8 @@ The *AIR relation* holds for x if
 where C_0, …, C_624 are the constraints of the AIR after degree lowering, in
 the order of `MasterAuxTable`'s evaluation functions (initial, consistency,
 transition, terminal), and Z⁻¹_{type(i)} is the inverse zerofier of the type
-of C_i. This is the equation that `Verifier::verify` checks after it reads the
+of C_i. (The agreement of the verifiers in module [`verifier`](super) calls the
+out-of-domain point α and the quotient weight κ.) This is the equation that `Verifier::verify` checks after it reads the
 out-of-domain quotient segments, row C5 of the agreement of the verifiers
 (module [`verifier`](super)).
 
@@ -67,7 +68,10 @@ it absorbs the out-of-domain quotient segments.
 an address that it takes as an argument, with the layout of
 [`air_inputs::record`]: four pointers to the out-of-domain rows of x(π) in the
 memory of the proof, the 9 words of the binding weights followed by a 0, and
-the elements 2 to 5 of x(π). The test
+the elements 2 to 5 of x(π), then one element that `StarkVerify` does not
+write: the blinder of section [The Protocol](#the-protocol), at offset
+[`record::BLINDER`](air_inputs::record::BLINDER), which the prover of the
+PLONK proof supplies. The test
 `deferring_verifier_records_the_inputs_of_the_air_relation` of `stark_verify`
 checks that the record equals what `AirInputs::of` computes, and that the
 AIR relation holds for x(π), for a proof without and a proof with
@@ -98,11 +102,14 @@ or a product with a constant, or a sum of two forms of the same variable,
 gives a new form and no gate. A sum of two forms of distinct variables, and
 a product of two forms that both have a variable, give one gate, whose wire c
 is a new variable and has q_O = −1. Then come, for each of the four types T
-of constraints, Horner's rule at α over the constraints of type T, two gates
-per constraint, a product with the inverse zerofier of T and one with
-α^{s_T}, where s_T is the index of the first constraint of type T, and their
-sum minus Q. The last two gates are q_L = κ, q_C = c on the variable of the
-result κ·v + c, which states that the AIR relation holds, and q_L = 1 on a
+of constraints, Horner's rule at α over the constraints of type T, from the
+last constraint to the first, so that constraint s_T + i gets the factor αⁱ:
+at most two gates per constraint, a product and a sum, and none for the
+first, where the accumulator is the constant 0. Then a product with the
+inverse zerofier of T, the power α^{s_T}, where s_T is the index of the first
+constraint of type T, by squaring and multiplying, and a product with it;
+then the sum over the types, minus Q. The last two gates are q_L = κ, q_C = c on the variable v of
+the result κ·v + c, which states that the AIR relation holds, and q_L = 1 on a
 variable *zero*, which states that zero = 0. The test
 `gates_and_wiring_hold_on_random_inputs_that_satisfy_nothing` prints the
 size: 345 input rows and 7,947 gates, 8,292 of the n = 16,384 rows. The
@@ -159,8 +166,8 @@ the prover supplies in memory.
      z(ωx)·∏_{j,w} (w_j(x) + β·7^{3j}σ_w(x) + γ) = z(x)·∏_{j,w} (w_j(x) + β·7^{w+3j}·x + γ).
    - s is the *input accumulator*: s(1) = 0 and, for every x ∈ H other than
      ω^{n−1},
-     s(ωx) = s(x) + q_in(x)·((r³ − 1)·s(x) + Σ_j ρʲ·(r²a_j(x) + r·b_j(x) + c_j(x))),
-     with ρ := r^{N′}.
+     s(ωx) = s(x) + q_in(x)·((r³ − 1)·s(x) + Σ_j ψʲ·(r²a_j(x) + r·b_j(x) + c_j(x))),
+     with ψ := r^{N′}.
    - The *constraint polynomials* are C_G := Σ_j rʲ·G_j with
      G_j := q_M a_j b_j + q_L a_j + q_R b_j + q_O c_j + q_C;
      C_{z,0} := L₀·(z − 1); C_{z,1} the difference of the two sides of the
@@ -170,7 +177,7 @@ the prover supplies in memory.
 4. The prover sends the values of W, Z and P at ζ and of Z at ζω, in memory.
    The verifier computes
 
-     v := Σ_j ρʲ · Σ_{t < N′} x_{j,t}·rᵗ,
+     v := Σ_j ψʲ · Σ_{t < N′} x_{j,t}·rᵗ,
 
    where x_{j,t} is input t of copy j as the record of inner proof j gives
    it, by Horner's rule over the inputs of copy 1 and then of copy 0, and it
@@ -178,10 +185,12 @@ the prover supplies in memory.
    values of step 4 in place of the polynomials (error 720).
 5. The verifier writes three obligations with `write_pcs`: W at ζ, Z at ζ
    and ζω, and P at ζ, with the values of step 4, the root of P that is a
-   constant of `PlonkChecks`, and the degree bound d_y + m for m points. The
-   domain of the obligations is that of the low-degree test of a proof of V₂
-   of a fixed padded height, a parameter of `PlonkChecks`; for proofs of that
-   padded height, the obligations are direct.
+   constant of `PlonkChecks`, and the degree bound d_y plus the number of
+   points: d_y + 1 for W and P, and d_y + 2 for Z. The domain of the
+   obligations is D for a proof of V₂ of padded height 2¹⁹, a parameter of
+   `PlonkChecks`. For a proof of V₂ of that padded height, the obligations
+   are direct; for one of another padded height, they are not, and get
+   obligation rounds.
 
 The tests of `checks` check that the values of an instance that satisfies the
 six identities pass and give the obligations that `Obligation::stream`
@@ -196,48 +205,82 @@ The proof of V₂ decides the three obligations. By the chapter Obligation
 Soundness, if that proof is accepted, then, except with its knowledge error,
 each obligation *holds* at its radius: there is a tuple of polynomials of
 degree less than the degree bound, a *witness*, that takes the values of the
-obligation at its points and agrees with the committed words on a large set.
-The number of witnesses of an obligation at radius δ′ is at most the list
-size of its code, by the Johnson bound; write ℓ_W and ℓ_Z for those of W and
-Z, both at most the list size ℓ of the chapter Soundness for direct
-obligations.
+obligation at its points and agrees with the committed words on a common set
+of points of D of relative size at least one minus the radius. The committed
+words are those that the extractor of that chapter reads from the openings of
+the root, so they are fixed when the root is.
+
+**Lists.** For a tuple u of words on D, a degree bound B and a radius δ′, let
+List(u, B) be the set of tuples of polynomials of degree less than B that
+agree with u on a common set of at least A := ⌈(1 − δ′)·|D|⌉ points of D. A
+witness of an obligation with degree bound B, on committed words u, lies in
+List(u, B). This set is fixed when u is, before the points and the values of
+the obligation. Let ℓ_W be the largest size of List(u, d_y + 1) over 6-tuples
+u, and ℓ_Z that of List(u, d_y + 2) over 8-tuples u, at radius δ.
+
+- *Proven regime.* Let L := |List(u, B)| and c_x the number of its members
+  that agree with u at x ∈ D, on their common set. Then Σ_x c_x ≥ L·A, and
+  Σ_x c_x(c_x − 1) ≤ L(L − 1)(B − 1), since two distinct tuples of
+  polynomials of degree less than B agree, in all columns, on at most B − 1
+  points. With Σ_x c_x² ≥ (L·A)²/|D|, these give
+  L·(A² − |D|(B − 1)) ≤ |D|·(A − B + 1), so L ≤ |D|(A − B)/(A² − |D|B) if
+  A² > |D|B, since the right side grows with B for A < |D|. This is the bound
+  of the chapter Soundness, eq. (67) of Dao–Kominers–Thaler, with B in place
+  of d_y; the count uses only the agreement of two tuples, so it holds for
+  tuples as well as for single polynomials.
+- *Conjectured regime.* The conjecture of the chapter Soundness gives the
+  list size 2^{c₂·H₂(B/|D|)/η_B} for the code RS[D, B] at the radius
+  1 − B/|D| − η_B. At radius δ = 1 − ρ − η, η_B = η − (B − d_y)/|D|. This
+  page assumes the same bound for tuples, as the chapter Obligation Soundness
+  does for the codes of its obligations.
 
 **Lemma 2 (fixed tuple).** If the obligation of P holds at a radius δ′ with
 (1 − δ′)·|D| > d_y + 1, then its only witness is P.
 
-*Proof.* The root of P commits to the codewords of P on D, unless the prover
-has found a collision of Tip5. A witness P̃ of degree less than d_y + 1
-agrees with these codewords, and so with P, on at least (1 − δ′)·|D| > d_y + 1
-points of D, more than its degree and that of P. So P̃ = P. ∎
+*Proof.* The root of P is a constant of `PlonkChecks`, the root of the
+codewords of P on D. Every opening that verifies against it is a value of
+these codewords, unless the prover has found a collision of Tip5; so the
+committed words of the obligation are the codewords of P. A witness P̃ of
+degree less than d_y + 1 agrees with them, and so with P, on at least
+(1 − δ′)·|D| > d_y + 1 points of D, more than the degree of P̃ − P. So
+P̃ = P. ∎
 
-For direct obligations, δ′ = δ. In the proven regime 1 − δ ≥ √ρ > ρ, and in
-the conjectured regime 1 − δ = ρ + η with η > 2/|D|, so (1 − δ)·|D| > ρ|D| + 1
-= d_y + 1 in both.
+For direct obligations, δ′ = δ, and (1 − δ)·|D| > d_y + 2 = ρ|D| + 2 in both
+regimes. In the proven regime, 1 − δ ≥ √ρ₋ + η with ρ₋ = ρ − 1/|D|, and
+√ρ − √ρ₋ < 2/|D| (chapter Obligation Soundness), so
+1 − δ > 1/2 − 2/|D| > 1/4 + 2/|D| = ρ + 2/|D|, as |D| > 16. In the
+conjectured regime, 1 − δ = ρ + η with η > 2/|D|.
 
 **Theorem.** Suppose V₂ halts, its three obligations hold at radius δ, and
-the prover has found no collision of Tip5. Fix the witnesses W̃ of W and Z̃
-of Z that the prover's values are values of. Then both inputs satisfy the AIR
+the prover has found no collision of Tip5. Then both inputs satisfy the AIR
 relation, except with probability ε₁ over β, γ, r and ε₂ over ζ, where
 
-  ε₁ = ℓ_W·(9kn + (k − 1) + (kN′ − 1))/|𝔼|,  ε₂ = ℓ_W·ℓ_Z·(7d_y + 1)/|𝔼|.
+  ε₁ = ℓ_W·(6kn + (k − 1) + (kN′ − 1))/|𝔼|,  ε₂ = ℓ_W·ℓ_Z·(7d_y + 1)/|𝔼|.
 
 *Proof.* The roots are absorbed before the challenges that follow them, so
-the sets of witnesses of W and Z are fixed before β, γ, r and before ζ,
-respectively. The binding weights and the blinders are absorbed first; the
-binding weights are a function of the transcript of the inner verifier, of
-which x(π) is a function, so the inputs x_{j,t} are fixed before β, γ, r,
-unless two inner transcripts give the same binding weights, a collision of
-Tip5. The bounds below hold for each witness, and the union over the
-witnesses gives the factors ℓ_W and ℓ_W·ℓ_Z.
+List(u_W, d_y + 1) is fixed before β, γ, r, and List(u_Z, d_y + 2) before ζ.
+The binding weights and the blinders are absorbed first. The binding weights
+are 9 words that the sponge of the inner verifier squeezes after absorbing
+every item that x(π) depends on, so the inputs x_{j,t} are fixed before β, γ,
+r, unless two inner transcripts with distinct inputs give the same 9 words.
+With Tip5 modeled as a random oracle, as in section *From IOP to
+Non-Interactive Proof* of the chapter Soundness, this happens with
+probability at most Q²/|𝔽|⁹ for a prover that makes Q hash evaluations,
+below the term 3(Q² + 1)/|𝔽|⁵ of that section. The values of step 4 are
+those of a witness W̃ ∈ List(u_W, d_y + 1) at ζ, of a witness
+Z̃ = (z̃, s̃, …) ∈ List(u_Z, d_y + 2) at ζ and ζω, and, by Lemma 2, of P.
+Steps 2 to 4 hold for each W̃ ∈ List(u_W, d_y + 1) and any z̃, s̃, and Step 1
+for each pair (W̃, Z̃); the union over the lists gives the factors ℓ_W and
+ℓ_W·ℓ_Z.
 
 *Step 1: the identities hold as polynomials.* Let F_C := C − t_C·Z_H, with
 W̃, Z̃ and P in place of W, Z and P. Step 4 of the protocol checks
 F_C(ζ) = 0. Each F_C has degree at most 7d_y + 1: in C_{z,1}, z̃(ωX) has
-degree at most d_y + 1 (degree bound d_y + 2), each of the 6 factors at most
-d_y, and σ_w degree less than n ≤ d_y; every other term has a lower degree.
-If some F_C is not the zero polynomial, then, by the Schwartz–Zippel lemma,
-F_C(ζ) = 0 with probability at most (7d_y + 1)/|𝔼| over ζ. Otherwise every C
-vanishes on H, since Z_H does.
+degree at most d_y + 1, each of the 6 factors at most d_y, and σ_w degree
+less than n ≤ d_y; every other term has a lower degree. If some F_C is not
+the zero polynomial, then, by the Schwartz–Zippel lemma, F_C(ζ) = 0 with
+probability at most (7d_y + 1)/|𝔼| over ζ. Otherwise every C vanishes on H,
+since Z_H does.
 
 *Step 2: the gates.* C_G vanishes on H, so G₀(x) + r·G₁(x) = 0 for every
 x ∈ H. If G_j(x) ≠ 0 for some j and x, then this is a nonzero polynomial of
@@ -246,21 +289,25 @@ degree at most k − 1 in r, which vanishes with probability at most
 
 *Step 3: the wiring.* Write f_q for the value of W̃ at position q of the 3kn
 positions, id_q for its label and π for the permutation of the copies, so
-that the label in the permutation column at q is id_{π(q)}. C_{z,0} and
-C_{z,1} vanish on H, so z̃(1) = 1 and z̃(ωx)·Den(x) = z̃(x)·Num(x) for every
-x ∈ H, where Num(x) and Den(x) are the two products. If some factor
-f_q + β·id_q + γ or f_q + β·id_{π(q)} + γ is 0, which for fixed β happens for
-at most 2·3kn values of γ, the argument stops; this has probability at most
-6kn/|𝔼|. Otherwise z̃(ωⁱ) ≠ 0 for all i, by induction from z̃(1) = 1, and the
-product of the n equations gives ∏_q (f_q + β·id_q + γ) = ∏_q (f_q + β·id_{π(q)} + γ),
-since ωⁿ = 1. Consider both sides as polynomials A, B in β and γ over 𝔼. If
-A = B, then, since 𝔼[β, γ] has unique factorization and each factor is
-monic in γ, the multisets {(id_q, f_q)} and {(id_{π(q)}, f_q)} are equal; as
-the labels are distinct, the pair with label id_q is (id_q, f_q) on the left
-and (id_q, f_{π⁻¹(q)}) on the right, so f is constant on the cycles of π. If
+that the label in the permutation column at q is id_{π(q)}. Let
+Num(x) := ∏_{j,w} (w_j(x) + β·7^{w+3j}·x + γ), the product of the factors
+f_q + β·id_q + γ of the positions q of row x, and
+Den(x) := ∏_{j,w} (w_j(x) + β·7^{3j}σ_w(x) + γ), that of the factors
+f_q + β·id_{π(q)} + γ. C_{z,0} and C_{z,1} vanish on H, so z̃(1) = 1 and
+z̃(ωx)·Den(x) = z̃(x)·Num(x) for every x ∈ H. If some factor of some Num(x)
+is 0, which for fixed β happens for at most 3kn values of γ, the argument
+stops; this has probability at most 3kn/|𝔼|. Otherwise, if z̃(x) ≠ 0, the
+right side is not 0, so z̃(ωx) ≠ 0 and Den(x) ≠ 0; by induction from
+z̃(1) = 1, z̃ and Den are not 0 on H. The product of the n equations then
+gives ∏_q (f_q + β·id_q + γ) = ∏_q (f_q + β·id_{π(q)} + γ), since ωⁿ = 1.
+Consider both sides as polynomials A, B in β and γ over 𝔼. If A = B, then,
+since 𝔼[β, γ] has unique factorization and each factor is monic in γ, the
+multisets {(id_q, f_q)} and {(id_{π(q)}, f_q)} are equal; as the labels are
+distinct, the pair with label id_q is (id_q, f_q) on the left and
+(id_q, f_{π⁻¹(q)}) on the right, so f is constant on the cycles of π. If
 A ≠ B, then A − B is a nonzero polynomial of total degree at most 3kn, which
 vanishes at (β, γ) with probability at most 3kn/|𝔼|. So, except with
-probability 9kn/|𝔼|, each copy holds the same value at all positions of
+probability 6kn/|𝔼|, each copy holds the same value at all positions of
 each cycle.
 
 *Step 4: the inputs.* C_{s,0}, C_{s,1} and C_{s,2} vanish on H, so
@@ -269,7 +316,7 @@ since L₀ and L_{n−1} are 1 at 1 and at ω^{n−1}. q_in is 1 on rows 0 to m 
 and 0 on rows m to n − 2, so, with f_{j,t} the value of copy j at the cell of
 input t,
 
-  s̃(ωᵐ) = Σ_{i<m} r^{3(m−1−i)}·Σ_j ρʲ·(r²f_{j,3(m−1−i)+2} + r·f_{j,3(m−1−i)+1} + f_{j,3(m−1−i)}) = Σ_j ρʲ·Σ_{t<3m} f_{j,t}·rᵗ,
+  s̃(ωᵐ) = Σ_{i<m} r^{3(m−1−i)}·Σ_j ψʲ·(r²f_{j,3(m−1−i)+2} + r·f_{j,3(m−1−i)+1} + f_{j,3(m−1−i)}) = Σ_j ψʲ·Σ_{t<3m} f_{j,t}·rᵗ,
 
 and s̃(ω^{n−1}) = s̃(ωᵐ). By Step 3 and Lemma 1, f_{j,1034} = 0. So
 
@@ -283,27 +330,51 @@ each copy holds its inputs at the input positions.
 By Lemma 1, applied to each copy with Steps 2 to 4, both inputs satisfy the
 AIR relation. The terms of Steps 2 to 4 sum to the numerator of ε₁. ∎
 
+**Round-by-round.** Call a partial transcript of the protocol *doomed* if
+some input fails the AIR relation and, after β, γ, r, no W̃ ∈ List(u_W, d_y + 1)
+makes C_G, C_{z,0}, C_{z,1}, C_{s,0}, C_{s,1} and C_{s,2} vanish on H for any
+z̃, s̃, and, after ζ, no pair (W̃, Z̃) of the two lists has F_C(ζ) = 0 for all
+six C. Steps 2 to 4 bound the probability that β, γ, r lift the doom by ε₁.
+Step 1 bounds that of ζ by ε₂: a pair whose six F_C are the zero polynomial
+makes the six C vanish on H, which the doom after β, γ, r excludes. A
+transcript that is doomed after ζ is rejected, or one of its obligations does
+not hold at radius δ. So ε₁ and ε₂ are round-by-round errors, and, by section
+*From IOP to Non-Interactive Proof* of the chapter Soundness, a prover that
+makes Q hash evaluations succeeds with probability at most
+Q·max(ε₁, ε₂) + 3(Q² + 1)/|𝔽|⁵. This needs, as the chapter Obligation
+Soundness does, that the roots fix the committed words through its
+extractor.
+
+**Other padded heights.** The prover of V₂ chooses the padded height of its
+proof. For a padded height other than 2¹⁹, the obligations are not direct, and
+the proof of V₂ decides them at the radii δ_j of the obligation rounds, on the
+domain of the obligations, of size 2²². Lemma 2 holds there: its condition
+is the condition (1 − δ_j)|L| > B_j + 1 of the chapter Obligation Soundness,
+with B_j = d_y. The theorem holds with δ_j in place of δ, and with the list
+sizes at δ_j, which this page does not compute. A consumer of the claim of V₂
+that needs the numbers below accepts only proofs of V₂ of padded height 2¹⁹.
+
 **Numbers.** At the workload, |D| = 2²², d_y = 2²⁰, k = 2, n = 2¹⁴ and
-N′ = 1,034. Then 9kn + (k − 1) + (kN′ − 1) = 294,912 + 1 + 2,067 = 296,980
-≈ 2^18.18, and 7d_y + 1 = 7,340,033 ≈ 2^22.81. The list size at padded height
-2¹⁹, computed by `Params::optimal` of triton-vm's `soundness_doc.rs` for
-that padded height, is log₂ ℓ = 20.00 in the proven regime (20.10 for the
-implemented FRI variant) and 18.80 in the conjectured regime (19.40). With
-log₂ |𝔼| = 192.00 and the larger values:
+N′ = 1,034. Then 6kn + (k − 1) + (kN′ − 1) = 196,608 + 1 + 2,067 = 198,676
+≈ 2^17.60, and 7d_y + 1 = 7,340,033 ≈ 2^22.81. The obligations need STIR
+(chapter Obligation Soundness). At padded height 2¹⁹, the optimization of the
+chapter STIR Soundness in triton-vm's `soundness_doc.rs` chooses η = 2⁻²¹ in
+the proven regime and η = 2^−4.10 in the conjectured one; the list sizes
+below follow from the bounds of section [Lists](#soundness) with these
+values, computed with the functions of that file. log₂ |𝔼| = 192.00.
 
-| Regime | log₂ ε₁ | log₂ ε₂ |
-| :--- | ---: | ---: |
-| Proven, log₂ ℓ = 20.10 | 20.10 + 18.18 − 192.00 = −153.72 | 2·20.10 + 22.81 − 192.00 = −128.99 |
-| Conjectured, log₂ ℓ = 19.40 | 19.40 + 18.18 − 192.00 = −154.42 | 2·19.40 + 22.81 − 192.00 = −130.39 |
+| Regime | log₂ ℓ_W | log₂ ℓ_Z | log₂ ε₁ | log₂ ε₂ |
+| :--- | ---: | ---: | ---: | ---: |
+| Proven | 42.00 | none | 42.00 + 17.60 − 192.00 = −132.40 | none |
+| Conjectured | 19.06 | 19.06 | 19.06 + 17.60 − 192.00 = −155.34 | 19.06 + 19.06 + 22.81 − 192.00 = −131.07 |
 
-Both are round-by-round errors of the protocol: ε₁ of the message β, γ, r
-and ε₂ of ζ. Fiat-Shamir turns them into an error of
-Q·max(ε₁, ε₂) for a prover that makes Q hash evaluations, by the argument
-of section *From IOP to Non-Interactive Proof* of the chapter Soundness;
-the term 3·(Q² + 1)/|𝔽|⁵ for collisions of Tip5 there covers the collisions
-above. ε₂ lies below the round-by-round error of the proof of V₂, 2⁻⁸⁴ in the
-proven regime and 2^−141.04 in the conjectured one at N = 2²¹, by the table
-of that chapter.
+In the proven regime, η = 2⁻²¹ = 2/|D| leaves A = |D|/2 + 1 agreeing
+points, so A² ≤ |D|·(d_y + 2), and the bound of section Lists does not bound
+List(u, d_y + 2): the theorem gives no bound in the proven regime at padded
+height 2¹⁹ (open item 5). The same η is not larger than 2/|D|, which the
+chapter Obligation Soundness requires. In the conjectured regime, ε₂ is
+larger than the round-by-round error of the proof of V₂ at padded height 2¹⁹,
+2^−142.01, so ε₂ determines the conjectured security of V₂ (open item 4).
 
 ## Completeness
 
@@ -327,17 +398,34 @@ the chapter Zero-Knowledge of triton-vm does not treat obligations yet.
 
 **Blinding.** The prover adds to each wire, and to z and s, a multiple
 b(X)·Z_H of Z_H, with b uniform among the polynomials of degree less than
-171 ([`NUM_BLINDING_COEFFICIENTS`](prover::NUM_BLINDING_COEFFICIENTS)). This
-leaves the values on H unchanged. At any 171 or fewer points outside H, the
+172 ([`NUM_BLINDING_COEFFICIENTS`](prover::NUM_BLINDING_COEFFICIENTS)). This
+leaves the values on H unchanged. At any 172 or fewer points outside H, the
 values of b are uniform and independent, and Z_H is not 0 there, so the
 values of the blinded polynomial are uniform and independent of its values
 on H. The points revealed lie outside H: D = 7·⟨ω_D⟩ is a coset of a group
 that contains H and does not contain 7, and ζ, ζω lie outside 𝔽 except with
-probability 2/p². A wire is revealed at the t₀ queries x and at ζ, at most
-t₀ + 1 points. The accumulators enter the quotients at x and ωx, so they
-are determined at most at the 2t₀ + 2 points x, ωx, ζ and ζω. The test
+probability 1/p², since ζω ∈ 𝔽 exactly when ζ ∈ 𝔽. The revealed values are
+functions of the following values. A first-round query x opens the rows of
+W and Z at x; the quotients there are functions of the wires at x and of z
+and s at x and ωx. The obligations give W and Z at ζ and Z at ζω; the
+quotients at ζω are functions of the wires at ζω and of z and s at ζω and
+ζω². So a wire is revealed at most at the t₀ + 2 points x, ζ and ζω, and z
+and s at most at the 2t₀ + 3 points x, ωx, ζ, ζω and ζω². The test
 `blinding_covers_the_revealed_points_of_every_padded_height` checks
-2t₀ + 2 ≤ 171 for the parameters of every padded height.
+2t₀ + 3 < 172 for the parameters of every padded height, so each of z and s
+keeps at least one coefficient of b that the revealed values do not
+determine.
+
+**Authentication paths.** The Merkle trees of W and Z are not salted, so the
+authentication paths reveal the digests of rows that are not opened. As in
+section *Zero-Knowledge IOP to Zero-Knowledge IP* of the chapter
+Zero-Knowledge of triton-vm, a distinguisher learns a row from its digest
+only if it hashes that row. At a row x that is not opened, z(x) is uniform
+given the revealed values, by the coefficient of b that they leave free, so
+each of Q hash evaluations matches one of the |D| rows of Z with probability
+at most 1/|𝔼|, and the rows of Z leak with probability at most |D|·Q/|𝔼|.
+The wires keep 172 − (t₀ + 2) free coefficients each, so the bound for W is
+smaller.
 
 **The quotients.** Each t_C at a revealed point y is C(y)/Z_H(y), a function
 of the values of W, z and s at y and ωy, of P, of the challenges, and, for
@@ -346,8 +434,9 @@ claim would determine v, through C_{s,2}(ζ) = t_{s,2}(ζ)·Z_H(ζ), and v is a
 function of the secret inputs. With them, v = v′ + r^{N′−1}·b₀ + r^{2N′−1}·b₁,
 where v′ does not depend on b₀ and b₁. The prover draws b₀ and b₁ uniformly;
 they enter only the wires, which the blinding covers, and the sponge, whose
-outputs the random oracle makes independent of them. So v is uniform and
-independent of the other revealed values, and the challenges and the values
+outputs are independent of them when Tip5 is modeled as a random oracle
+that a simulator programs. So, if r ≠ 0, which fails with probability
+1/|𝔼|, v is uniform and independent of the other revealed values, and the challenges and the values
 of W, z, s and P at the revealed points are as well; the values of the
 quotients follow from them.
 
@@ -376,7 +465,7 @@ record.
 2. **Soundness.** Suppose V₂ᴾ halts on (c₀, π₀, c₁, π₁) with any value of
    `NonDeterminism`, and the three obligations it writes hold at radius δ.
    Then R(c₀, π′₀) and R(c₁, π′₁) hold for some π′₀ ≃ π₀ and π′₁ ≃ π₁,
-   except with the probabilities of the theorem of section
+   except with the probability Q·max(ε₁, ε₂) of section
    [Soundness](#soundness), of a collision of Tip5, and of ε_ND for each run
    of `StarkVerify`.
 
@@ -386,13 +475,24 @@ writes the record that `AirInputs::of` computes, which the test of section
 verifier checks them; so the PLONK proof passes `PlonkChecks`, by section
 [The Protocol](#the-protocol), except where section
 [Completeness](#completeness) says. Soundness: `StarkVerify` with
-`deferring_air` differs from `StarkVerify` only in the check C5, which it
-replaces by writing the record. By the proof of agreement of module
-`verifier`, read without C5, the Rust verifier without C5 accepts (c_j, π′_j),
-and record j holds x(π′_j) = x(π_j), since the items that x depends on are
-not authentication structures. By the theorem of section
-[Soundness](#soundness), the AIR relation holds for x(π_j), so C5 holds, and
-the Rust verifier accepts (c_j, π′_j). ∎
+`deferring_air` differs from `StarkVerify` only in the check C5: it computes
+neither the constraints nor the inner product with the quotient weights, and
+in place of `assert_top_two_xfes_eq` it writes the record. The rows of the
+agreement other than C5 hold unchanged, so, by the proof of agreement of
+module `verifier`, the Rust verifier performs every check other than C5 on
+(c_j, π′_j) for some π′_j ≃ π_j and accepts. The words of record j are
+computed by the pieces that row C5 and the rows of the transcript name for the
+Rust verifier's values: the pointers to the out-of-domain rows, which the
+proof iterator reads as the Rust verifier reads them; the binding weights,
+the weights μ, ν, γ of row 10 of the transcript; the challenges, which `NewGenericDynClaim` computes as
+`Challenges::new` does; the quotient weight κ of row 6 of the transcript;
+the inverses of the zerofiers, which `ZerofiersInverse`, the piece that
+`DivideOutZerofiers` calls in C5, computes; and Q, which the calls of
+`HornerEvaluation` of C5 compute. So record j holds x(π′_j) = x(π_j), since
+the items that x depends on are not authentication structures. By the
+theorem of section [Soundness](#soundness), the AIR relation holds for
+x(π_j), except with probability Q·max(ε₁, ε₂), so C5 holds, and the Rust
+verifier accepts (c_j, π′_j). ∎
 
 ## Open Items
 
@@ -403,4 +503,16 @@ the Rust verifier accepts (c_j, π′_j). ∎
    [Zero-Knowledge](#zero-knowledge)).
 3. That neither run of `StarkVerify` writes to page 0 outside its record is
    assumed, as item 4 of the open items of module `verifier` assumes about
-   memory in general.
+   memory in general. So is that the out-of-domain rows of proof 0, which
+   `PlonkChecks` reads through the pointers of record 0, do not overlap
+   record 1: a proof of more than 3·2³⁰ words would reach it.
+4. In the conjectured regime, ε₂ is larger than the round-by-round error of
+   the proof of V₂ (section [Soundness](#soundness)). Checking the identities
+   at a second point ζ′ would square the factor (7d_y + 1)/|𝔼|, at the cost
+   of the values and obligations at ζ′ and ζ′ω.
+5. In the proven regime at padded height 2¹⁹, the radius δ lies so close to
+   the Johnson radius of RS[D, d_y] that the witnesses of degree bound
+   d_y + 2 have no list bound (section [Soundness](#soundness)). Degree
+   bounds of at most d_y, with the degree correction of the obligations,
+   would put the witnesses into RS[D, d_y], whose list size is 2²⁰; their
+   cost in the verifier is not measured.
