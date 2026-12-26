@@ -143,7 +143,7 @@ impl PlonkChecks {
                 root,
                 domain_offset: self.domain_offset,
                 log2_domain_length: self.log2_domain_length,
-                degree_bound: self.degree_bound_dy + points.len() as u32,
+                degree_bound: self.degree_bound_dy - 2 + points.len() as u32,
                 width: width as u32,
                 points,
                 values: values.to_vec(),
@@ -883,8 +883,8 @@ mod tests {
             .witnesses
             .iter()
             .map(|w| {
-                let m = w.points.len() as u32;
-                w.obligation(snippet.degree_bound_dy + m).unwrap()
+                w.obligation(snippet.degree_bound_dy - 2 + w.points.len() as u32)
+                    .unwrap()
             })
             .collect::<Vec<_>>();
         assert_eq!(Obligation::stream(&obligations), stream);
