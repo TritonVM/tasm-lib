@@ -17,8 +17,8 @@ use super::master_table::air_constraint_evaluation::MemoryLayout;
 use crate::arithmetic::bfe::primitive_root_of_unity::PrimitiveRootOfUnity;
 use crate::array::horner_evaluation::HornerEvaluation;
 use crate::array::horner_rows::{
-    HornerOfTwoRows, HornerOfXfes, PACKED_SHIFT_SLOT, write_alpha_powers, write_packed_shift,
-    write_powers, write_powers_times_top,
+    HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_main_weight_shift, write_powers,
+    write_powers_times_top,
 };
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
 use crate::hashing::algebraic_hasher::sample_scalars_static_length_dyn_malloc::SampleScalarsStaticLengthDynMalloc;
@@ -524,7 +524,7 @@ impl BasicSnippet for StarkVerify {
             ),
             write_powers_times_top(1, R_SLOT, NUM_QUOTIENT_SEGMENTS),
             write_alpha_powers(),
-            write_packed_shift(),
+            write_main_weight_shift(),
             triton_asm!(
                 dup 0 addi 2 read_mem 3 pop 1
                 push {leaf_alpha.write_address()} write_mem 3 pop 1
@@ -543,9 +543,7 @@ impl BasicSnippet for StarkVerify {
             column_type: ColumnType::Quotient,
         }));
         let inner_product_three_rows_with_weights_xfe_main =
-            library.import(Box::new(HornerOfTwoRows {
-                main_is_extension: true,
-            }));
+            library.import(Box::new(HornerOfTwoRows));
         let inner_product_4_xfes = library.import(Box::new(InnerProductOfXfes { length: 4 }));
         let quotient_segment_codeword_weights_from_be_weights = triton_asm!(
             // _ *beqd_ws
@@ -835,24 +833,17 @@ impl BasicSnippet for StarkVerify {
             // _ fri_gen domain_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt)
 
 
-            // the rows' batched values, which the row verification left in
-            // the rows' first words: main + α^NUM_PACKED_MAIN·aux
-            dup 6 addi 2 read_mem 3 pop 1
-            dup 5 addi {3 * PACKED_SHIFT_SLOT + 2} read_mem 3 pop 1
-            xx_mul
-            dup 8 addi 2 read_mem 3 pop 1
-            xx_add
+            // the batched value of both rows, which the row verification
+            // left in the first words of the auxiliary row's slot
+            pick 6 addi 2 read_mem 3
+            addi {1 - (EXTENSION_DEGREE * MasterAuxTable::NUM_COLUMNS) as i64}
+            place 9
             hint main_and_aux_opened_row_element: Xfe = stack[0..3]
             // _ fri_gen domain_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [be_opnd_elem]
 
-            // Update `*btrow` and `*etrow` pointer values to point to previous element
-            pick 9
-            addi {-bfe!(EXTENSION_DEGREE * MasterAuxTable::NUM_COLUMNS)}
-            place 9
-            pick 8
-            addi {-bfe!(MasterMainTable::NUM_COLUMNS)}
-            place 8
-            // _ fri_gen domain_offset *etrow_end *etrow_prev *btrow_prev *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [be_opnd_elem]
+            // `*etrow` now points to the previous element; `*btrow` is no
+            // longer read
+            // _ fri_gen domain_offset *etrow_end *etrow_prev *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [be_opnd_elem]
 
             push -1
             xb_mul
@@ -1355,6 +1346,8 @@ impl BasicSnippet for StarkVerify {
                 dup 4
                 // _ *beqd_ws *p_iter *oodpnts *fri *btrows *odd_brow_next *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *fri_revealed *etrows num_colli mt_height *e_mr *fri_revealed *etrows
 
+                dup 12
+                // _ … *fri_revealed *etrows num_colli mt_height *e_mr *fri_revealed *etrows *btrows
                 call {verify_aux_table_rows}
                 // _ *beqd_ws *p_iter *oodpnts *fri *btrows *odd_brow_next *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *fri_revealed *etrows
 

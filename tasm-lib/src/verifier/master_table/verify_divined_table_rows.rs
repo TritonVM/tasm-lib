@@ -4,6 +4,7 @@
 use triton_vm::prelude::*;
 use triton_vm::table::master_table::MasterAuxTable;
 use triton_vm::table::master_table::MasterMainTable;
+use triton_vm::table::master_table::merkle_leaf_layout;
 use triton_vm::table::master_table::merkle_leaf_words;
 use twenty_first::math::x_field_element::EXTENSION_DEGREE;
 use twenty_first::tip5::RATE;
@@ -15,10 +16,14 @@ use crate::verifier::master_table::verify_table_rows::ColumnType;
 /// main or the auxiliary table, but each row's leaf words come from secret
 /// input, as [`secret_input_for_rows`] lays them out, and are hashed with
 /// `x_absorb_horner3`, which also batches them at α, the extension field
-/// element at `alpha_address`. The batched value,
-/// `Σ_k e_k·α^k` over the packed elements `e_k` of the row, overwrites the
-/// first three words of the row's slot in the list `*table_rows`, which must
-/// have the length of a row; the row in that slot is never read.
+/// element at `alpha_address`.
+///
+/// For the main table, the batched value of a row, `Σ_k e_k·α^k` over the
+/// packed elements `e_k` of the row, overwrites the first three words of the
+/// row's slot in the list `*table_rows`. For the auxiliary table, the
+/// accumulator starts from that value in the slot of the same index in the
+/// list `*main_rows`, so that the value left in the auxiliary row's slot is
+/// the batched value of both rows. The rows in the slots are never read.
 #[derive(Debug, Copy, Clone)]
 pub struct VerifyDivinedTableRows {
     pub column_type: ColumnType,
@@ -37,9 +42,13 @@ impl VerifyDivinedTableRows {
         }
     }
 
+    fn is_aux(&self) -> bool {
+        matches!(self.column_type, ColumnType::Aux)
+    }
+
     /// The number of `x_absorb_horner3` per row.
     fn num_chunks(&self) -> usize {
-        (merkle_leaf_words(&vec![bfe!(0); self.row_size()]).len() + 1) / RATE
+        merkle_leaf_layout(self.row_size()).len().div_ceil(RATE)
     }
 }
 
@@ -64,13 +73,17 @@ pub fn secret_input_for_rows(rows: &[Vec<BFieldElement>]) -> Vec<BFieldElement> 
 
 impl BasicSnippet for VerifyDivinedTableRows {
     fn parameters(&self) -> Vec<(DataType, String)> {
-        vec![
+        let mut parameters = vec![
             (DataType::U32, "num_combination_codeword_checks".to_owned()),
             (DataType::U32, "merkle_tree_height".to_owned()),
             (DataType::VoidPointer, "*merkle_tree_root".to_owned()),
             (DataType::VoidPointer, "*fri_revealed".to_owned()),
             (DataType::VoidPointer, "*table_rows".to_owned()),
-        ]
+        ];
+        if self.is_aux() {
+            parameters.push((DataType::VoidPointer, "*main_rows".to_owned()));
+        }
+        parameters
     }
 
     fn return_values(&self) -> Vec<(DataType, String)> {
@@ -89,40 +102,58 @@ impl BasicSnippet for VerifyDivinedTableRows {
         let size = self.row_size();
         let absorb = vec![triton_instr!(x_absorb_horner3); self.num_chunks()];
 
+        // The loop invariant, with `*main_acc` for the auxiliary table only:
+        // _ num_leaves *mtr *fri [*main_acc] [α] *rows_end *row [mt_root]
+        // `*main_acc` is the address of the last word of the main
+        // accumulator of the row's index. `*row` and `*rows_end` are where
+        // `recurse_or_return` wants them, and α comes up only for the
+        // absorption, so that no word of it is pushed or popped per row.
+        let extra = usize::from(self.is_aux());
+        let start_accumulator = if self.is_aux() {
+            triton_asm!(
+                // _ [*main_acc] [α] … [mt_root] *row *rows_end
+                pick {10}
+                read_mem 3
+                addi {MasterMainTable::NUM_COLUMNS + EXTENSION_DEGREE}
+                place {13}
+            )
+        } else {
+            triton_asm!(push 0 push 0 push 0)
+        };
+        let lift_alpha = triton_asm![pick 9; 3];
+        let lower_alpha = triton_asm![place 9; 3];
+
         let loop_label = |h: usize| format!("{entrypoint}_loop_over_rows_height_{h}");
         let loop_over_rows = |h: usize| {
             let loop_over_rows_label = loop_label(h);
             let auth_path = triton_asm![merkle_step; h];
             triton_asm!(
-            // Invariant: _ num_leaves *merkle_tree_root *fri_revealed_leaf_index *rows_end *row [mt_root]
             {loop_over_rows_label}:
                 sponge_init
-                push {self.alpha_address + bfe!(2)} read_mem 3 pop 1
-                push 0 push 0 push 0
+                {&lift_alpha}
+                // _ num_leaves *mtr *fri [*main_acc] *rows_end *row [mt_root] [α]
+                {&start_accumulator}
+                // _ num_leaves *mtr *fri [*main_acc] *rows_end *row [mt_root] [α] [acc]
                 divine 5 divine 5
                 {&absorb}
                 pop 5 pop 5
-                // _ num_leaves *mtr *fri *rows_end *row [mt_root] [α] [acc]
-                dup 11 write_mem 3
-                // _ num_leaves *mtr *fri *rows_end *row [mt_root] [α] (*row + 3)
+                pick 11 write_mem 3
                 addi {size - EXTENSION_DEGREE}
-                swap 9 pop 4
-                // _ num_leaves *mtr *fri *rows_end *row_next [mt_root]
+                place 8
+                {&lower_alpha}
+                // _ num_leaves *mtr *fri [*main_acc] [α] *rows_end *row_next [mt_root]
 
-                dup 7
+                pick {10 + extra}
                 read_mem 1
                 addi {EXTENSION_DEGREE + 2}
-                swap 9
-                pop 1
-                dup 10
+                place {11 + extra}
+                dup {13 + extra}
                 add
-                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] node_index
+                // _ num_leaves *mtr *fri_next [*main_acc] [α] *rows_end *row_next [mt_root] node_index
 
                 sponge_squeeze
                 place 9 place 9 place 9 place 9 place 9
                 pop 5
-                // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 node_index [row_digest]
-
                 {&auth_path}
                 pick 5 pop 1
                 assert_vector error_id 40
@@ -150,7 +181,7 @@ impl BasicSnippet for VerifyDivinedTableRows {
             let then = format!("{}_then", node_label(lo, hi));
             nodes.extend(triton_asm!(
                 {node_label(lo, hi)}:
-                    dup 9 push {1_u64 << mid} lt
+                    dup {12 + extra} push {1_u64 << mid} lt
                     push 1 swap 1
                     skiz call {then}
                     skiz call {lower}
@@ -165,9 +196,23 @@ impl BasicSnippet for VerifyDivinedTableRows {
         }
         let dispatch = triton_asm!(call {node_label(0, MAX_HEIGHT)});
 
+        // _ *main_rows → _ *main_acc, the address of the last word of the
+        // first main accumulator, stashed below the other arguments
+        let stash_main_rows = if self.is_aux() {
+            triton_asm!(addi {1 + EXTENSION_DEGREE - 1} place 5)
+        } else {
+            triton_asm!()
+        };
+        let unstash_main_rows = if self.is_aux() {
+            triton_asm!(pick 5 place 2)
+        } else {
+            triton_asm!()
+        };
+
         triton_asm!(
-            // _ num_combination_codeword_checks merkle_tree_height *merkle_tree_root *fri_revealed *table_rows
+            // _ num_combination_codeword_checks merkle_tree_height *merkle_tree_root *fri_revealed *table_rows [*main_rows]
             {entrypoint}:
+                {&stash_main_rows}
                 swap 1
                 addi {1 + EXTENSION_DEGREE}
                 swap 1
@@ -177,7 +222,7 @@ impl BasicSnippet for VerifyDivinedTableRows {
                 dup 5
                 eq
                 assert error_id 41
-                // _ num_checks merkle_tree_height *merkle_tree_root (*fri_revealed_first_elem.0) *table_rows[0]
+                // _ [*main_acc] num_checks merkle_tree_height *merkle_tree_root (*fri_revealed_first_elem.0) *table_rows[0]
 
                 swap 3
                 push 2
@@ -189,9 +234,14 @@ impl BasicSnippet for VerifyDivinedTableRows {
                 dup 3
                 add
                 pick 3
-                // _ num_leaves *merkle_tree_root (*fri_revealed_first_elem.0) *rows_end *table_rows[0]
+                // _ [*main_acc] num_leaves *merkle_tree_root (*fri_revealed_first_elem.0) *rows_end *table_rows[0]
 
-                dup 3
+                {&unstash_main_rows}
+                push {self.alpha_address + bfe!(2)} read_mem 3 pop 1
+                place 4 place 4 place 4
+                // _ num_leaves *mtr *fri [*main_acc] [α] *rows_end *row
+
+                dup {3 + extra + EXTENSION_DEGREE}
                 addi {Digest::LEN - 1}
                 read_mem {Digest::LEN}
                 pop 1
@@ -200,6 +250,7 @@ impl BasicSnippet for VerifyDivinedTableRows {
                 dup 6 dup 6 eq assert error_id 42
                 pop 5
                 pop 5
+                pop {3 + extra}
                 return
 
             {&nodes}
