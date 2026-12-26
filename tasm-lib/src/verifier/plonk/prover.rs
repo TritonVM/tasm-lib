@@ -38,10 +38,12 @@ use super::checks::val;
 
 /// The number of random coefficients of the multiple of `X^n - 1` that
 /// blinds each wire and each accumulator. A proof that discharges the
-/// obligations reveals each accumulator at most at the two points `x` and
-/// `ωx` of each first-round query `x` and at `ζ` and `ζω`, so at
-/// `2·(t₀ + 1)` points for `t₀` first-round queries, and the wires at fewer.
-pub const NUM_BLINDING_COEFFICIENTS: usize = 171;
+/// obligations reveals each accumulator at most at the points `x` and `ωx` of
+/// each first-round query `x` and at `ζ`, `ζω` and `ζω²`, so at `2·t₀ + 3`
+/// points for `t₀` first-round queries, and the wires at fewer. One more
+/// coefficient keeps the rows that the authentication paths hash but do not
+/// open from being determined by the revealed values.
+pub const NUM_BLINDING_COEFFICIENTS: usize = 172;
 
 /// `κ·v + c`, or the constant `c` if `v` is `None`.
 #[derive(Debug, Copy, Clone)]
@@ -634,11 +636,8 @@ mod tests {
         let stark = Stark::default();
         for log2_padded_height in 8..=28 {
             let ldt = stark.ldt(1 << log2_padded_height).unwrap();
-            let revealed = 2 * (ldt.num_first_round_queries() + 1);
-            assert!(
-                revealed <= NUM_BLINDING_COEFFICIENTS,
-                "{log2_padded_height}"
-            );
+            let revealed = 2 * ldt.num_first_round_queries() + 3;
+            assert!(revealed < NUM_BLINDING_COEFFICIENTS, "{log2_padded_height}");
         }
     }
 
