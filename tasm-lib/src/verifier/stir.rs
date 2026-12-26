@@ -705,6 +705,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let v_pm = alloc(3);
         let v_w = alloc(3);
         let v_sw = alloc(3);
+        let v_stop = alloc(1);
 
         let ld = |a: &StaticAllocation| triton_asm!(push {a.read_address()} read_mem {a.num_words()} pop 1);
         let st = |a: &StaticAllocation| triton_asm!(push {a.write_address()} write_mem {a.num_words()} pop 1);
@@ -776,6 +777,15 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let check_final = label("check_final");
         let close_round = label("close_round");
         let ood_loop = label("ood_loop");
+        let finish_deferred = label("finish_deferred");
+        let absorb_calls = label("absorb_calls");
+        let absorb_region = label("absorb_region");
+        let xh_loop = label("xh_loop");
+        let finish_call = if std::env::var("STIR_DEFER").is_ok() {
+            triton_asm!(call { finish_deferred })
+        } else {
+            triton_asm!(call { finish })
+        };
 
         let read_param =
             |offset: usize| triton_asm!({&ld(&v_params)} addi {offset} read_mem 1 pop 1);
@@ -1013,7 +1023,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 pop 1
 
                 call {final_round}
-                call {finish}
+                {&finish_call}
 
                 {&ld(&v_k)} push 0
                 call {merkle_loop}
@@ -1542,7 +1552,54 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 recurse_or_return
         );
 
-        [part_0, part_1, part_2, part_4, part_5, part_6].concat()
+        // ponytail: prototype only. Instead of the arithmetic on the leaves,
+        // absorb what a PLONK circuit would take as inputs: per call, the
+        // words of the distinct leaves and of their records, with
+        // `x_horner3`. Accepts any proof; for row counts only.
+        let part_7 = triton_asm!(
+            {finish_deferred}:
+                {&ld(&v_k)} push 0
+                call {absorb_calls}
+                pop 2
+                return
+
+            // _ calls κ
+            {absorb_calls}:
+                dup 1 dup 1 eq skiz return
+                {&region(Self::R_CALLS)} dup 1 push 16 mul add {&st(&v_call)}
+                {&field_of(&v_call, 2)} addi -2
+                {&field_of(&v_call, 0)} push {leaf_stride} mul
+                call {absorb_region}
+                {&field_of(&v_call, 1)}
+                {&field_of(&v_call, 0)} push {RECORD} mul
+                call {absorb_region}
+                addi 1
+                recurse
+
+            // _ *start len -> _
+            {absorb_region}:
+                dup 0 addi 26 push 27 swap 1 div_mod pop 1
+                // _ *start len n
+                push -27 mul
+                place 2 add addi -1
+                // _ -27n *a
+                dup 0 pick 2 add {&st(&v_stop)}
+                push 0 push 0 push 0
+                {&ld(&v_alpha)} {&ld(&v_alpha)} {&ld(&v_alpha)}
+                push 0 push 0 push 0
+                pick 15
+                call {xh_loop}
+                pop 5 pop 5 pop 5 pop 1
+                return
+
+            // _ [scratch of x_horner3] [z3] [z2] [z1] [acc] *a
+            {xh_loop}:
+                dup 0 {&ld(&v_stop)} eq skiz return
+                x_horner3 x_horner3 x_horner3
+                recurse
+        );
+
+        [part_0, part_1, part_2, part_4, part_5, part_6, part_7].concat()
     }
 }
 
@@ -1660,6 +1717,7 @@ mod tests {
         // exclusive cycles and RAM rows per subroutine
         let mut vm_state = VMState::new(program.clone(), PublicInput::default(), nondeterminism);
         let mut counts = HashMap::<String, (u64, u64)>::new();
+        let mut ops = HashMap::<String, u64>::new();
         let mut segment = 0;
         while !vm_state.halting {
             let here = program.label_for_address(vm_state.instruction_pointer as u64);
@@ -1685,6 +1743,30 @@ mod tests {
             } else {
                 callee
             };
+            let arithmetic = [
+                "call_loop",
+                "round_a",
+                "final_a",
+                "horner",
+                "horner_loop",
+                "plain_leaves",
+                "plain_leaf_loop",
+                "quotiented_leaves",
+                "quotiented_leaf_loop",
+                "sw_loop",
+                "nodes",
+                "node_loop",
+                "check_prev",
+                "check_final",
+                "close_round",
+                "ood_loop",
+                "xfe_mod_pow_u32",
+                "xfe_mod_pow_u32_loop",
+            ];
+            if arithmetic.iter().any(|a| callee.ends_with(a)) {
+                let name = vm_state.current_instruction().unwrap().name().to_string();
+                *ops.entry(name).or_default() += 1;
+            }
             let entry = counts.entry(callee).or_default();
             entry.0 += 1;
             entry.1 += ram_rows;
@@ -1695,6 +1777,9 @@ mod tests {
             counts.values().map(|c| c.1).sum(),
         );
         println!("total: {cycles} cycles, {ram} RAM rows");
+        for (name, c) in ops.iter().sorted_by_key(|(_, c)| std::cmp::Reverse(**c)) {
+            println!("op {c:>8} {name}");
+        }
         for (label, (c, r)) in counts
             .into_iter()
             .sorted_by_key(|(_, (c, _))| std::cmp::Reverse(*c))
