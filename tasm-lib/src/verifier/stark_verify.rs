@@ -2095,6 +2095,27 @@ pub mod tests {
     /// value of an obligation make both verifiers reject.
     #[macro_rules_attr::apply(test)]
     fn direct_obligations_of_every_row_length_modulo_the_rate() {
+        direct_obligations_of_every_row_length(0);
+    }
+
+    /// As [`direct_obligations_of_every_row_length_modulo_the_rate`], with the
+    /// degree bound d + m - 1, so that every degree correction has the
+    /// exponent 2, and the tasm verifier sums by point with the factor G.
+    #[macro_rules_attr::apply(test)]
+    fn direct_obligations_with_one_correction_term() {
+        direct_obligations_of_every_row_length(1);
+    }
+
+    /// As [`direct_obligations_of_every_row_length_modulo_the_rate`], with the
+    /// degree bound d + m - 2, so that every degree correction has the
+    /// exponent 3.
+    #[macro_rules_attr::apply(test)]
+    fn direct_obligations_with_two_correction_terms() {
+        direct_obligations_of_every_row_length(2);
+    }
+
+    /// The degree bound of each obligation is d + m - `correction_terms`.
+    fn direct_obligations_of_every_row_length(correction_terms: usize) {
         let stark = Stark::default();
         let mut rng = StdRng::seed_from_u64(0x0b2);
         let widths = 1..=11_u32;
@@ -2138,7 +2159,7 @@ pub mod tests {
             .zip(points)
             .map(|(width, points)| ObligationWitness {
                 coefficients: (0..width)
-                    .map(|_| (0..d).map(|_| rng.random()).collect())
+                    .map(|_| (0..d - correction_terms).map(|_| rng.random()).collect())
                     .collect(),
                 domain_offset: bfe!(7),
                 log2_domain_length: log2_d,
@@ -2147,7 +2168,10 @@ pub mod tests {
             .collect_vec();
         let obligations = witnesses
             .iter()
-            .map(|w| w.obligation((d + w.points.len()) as u32).unwrap())
+            .map(|w| {
+                let bound = d + w.points.len() - correction_terms;
+                w.obligation(bound as u32).unwrap()
+            })
             .collect_vec();
         let input = PublicInput::new(Obligation::stream(&obligations));
         let non_determinism = NonDeterminism::default().with_obligations(witnesses);
@@ -2258,7 +2282,7 @@ pub mod tests {
             .zip(points)
             .map(|(&(width, _), points)| ObligationWitness {
                 coefficients: (0..width)
-                    .map(|_| (0..d).map(|_| rng.random()).collect())
+                    .map(|_| (0..d - 1).map(|_| rng.random()).collect())
                     .collect(),
                 domain_offset: bfe!(7),
                 log2_domain_length: log2_d,
@@ -2269,9 +2293,17 @@ pub mod tests {
             .iter()
             .map(|w| {
                 // DEGREE_PLUS_M: declare d_y + m, so that the degree
-                // correction is the identity
-                let m = std::env::var("DEGREE_PLUS_M").map_or(0, |_| w.points.len());
-                w.obligation((d + m) as u32).unwrap()
+                // correction is the identity; PLONK_BOUNDS: declare
+                // d_y + m - 2, the degree bounds of `PlonkChecks`
+                let m = w.points.len();
+                let bound = if std::env::var("DEGREE_PLUS_M").is_ok() {
+                    d + m
+                } else if std::env::var("PLONK_BOUNDS").is_ok() {
+                    d + m - 2
+                } else {
+                    d
+                };
+                w.obligation(bound as u32).unwrap()
             })
             .collect_vec();
         let stream = Obligation::stream(&obligations);

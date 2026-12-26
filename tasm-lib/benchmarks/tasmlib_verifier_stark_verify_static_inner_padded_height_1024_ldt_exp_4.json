@@ -3,7 +3,7 @@
     "name": "tasmlib_verifier_stark_verify_static_inner_padded_height_1024_ldt_exp_4",
     "benchmark_result": {
       "clock_cycle_count": 139202,
-      "hash_table_height": 138471,
+      "hash_table_height": 138639,
       "u32_table_height": 21389,
       "op_stack_table_height": 151855,
       "ram_table_height": 177338

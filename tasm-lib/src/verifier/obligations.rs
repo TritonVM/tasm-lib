@@ -37,7 +37,10 @@
 //! the openings add `Σ_l c_{i,l}·u_{q,l}` of every column with the point
 //! `x_i = p` into an array `A_p`, starting from `N_p = Σ n_i`, and the main
 //! loop adds `A_p[q]/(x - p)` for each distinct point `p`, one inversion per
-//! point and query.
+//! point and query. If every column is direct, with the same `e_c = e ∈ {2, 3}`,
+//! then every column has the same factor `G(ψ·x, e)`, since the direct columns
+//! share `ψ`, and the main loop adds `G(ψ·x, e)·Σ_p A_p[q]/(x - p)`, with
+//! `G(t, e) = 1 + t·(1 + b·t)` for `b = 1` if `e = 3` and `b = 0` if `e = 2`.
 //!
 //! A leaf is the hash of a row, and hashing overwrites the sponge. So the
 //! rounds only record the leaves of the obligations' trees that they read, and
@@ -329,6 +332,12 @@ impl BasicSnippet for ObligationRounds {
         let v_var = var(1);
         let v_os = var(1);
         let v_gn = var(3);
+        let v_term1 = var(1);
+        let v_fastg = var(1);
+        let v_same = var(1);
+        let v_e0 = var(1);
+        let v_gb = var(1);
+        let v_psid = var(3);
 
         let ld = |a: &StaticAllocation| triton_asm!(push {a.read_address()} read_mem {a.num_words()} pop 1);
         let st = |a: &StaticAllocation| triton_asm!(push {a.write_address()} write_mem {a.num_words()} pop 1);
@@ -497,6 +506,19 @@ impl BasicSnippet for ObligationRounds {
             ));
         }
 
+        // _ [acc] → _ [acc + Σ_g A_g[q]/(x - p_g)], for the query q at the
+        // cursor
+        let term_fast_body = triton_asm!(
+            // _ [acc] x (3q + 2) *stop *rec
+            {&ld(&v_mx)}
+            {&ld(&v_cursor)} push 3 mul addi 2
+            {&ld(&v_groups)} addi {-(group::SIZE as i64)}
+            {&ld(&v_gend)} addi {-(group::SIZE as i64)}
+            pick 6 pick 6 pick 6
+            call {label("term_groups")}
+            place 6 place 6 place 6 pop 4
+        );
+
         let entry_points = triton_asm!(
             // _ *claim → _
             {self.store_claim_label()}:
@@ -536,10 +558,29 @@ impl BasicSnippet for ObligationRounds {
             {self.term_label()}:
                 // _ (-x) [acc]
                 dup 3 push -1 mul {&st(&v_mx)}
-                {&ld(&v_fast)} push 1 swap 1
+                {&ld(&v_fastg)} push 1 swap 1
+                skiz call {label("term_fast_g")}
+                skiz call {label("term_other")}
+                {&ld(&v_cursor)} addi -1 {&st(&v_cursor)}
+                return
+
+            {label("term_other")}:
+                {&ld(&v_term1)} push 1 swap 1
                 skiz call {label("term_fast")}
                 skiz call {label("term_slow")}
-                {&ld(&v_cursor)} addi -1 {&st(&v_cursor)}
+                return
+
+            // _ (-x) [acc] 1 → _ (-x) [acc + G(ψ·x, e)·Σ_g A_g[q]/(x - p_g)] 0
+            {label("term_fast_g")}:
+                pop 1
+                push 0 push 0 push 0
+                {&term_fast_body}
+                // G(t, e) = 1 + t·(1 + b·t), t = ψ·x
+                {&ld(&v_psid)} {&ld(&v_mx)} xb_mul
+                dup 2 dup 2 dup 2 {&ld(&v_gb)} xb_mul push 1 add
+                xx_mul push 1 add
+                xx_mul xx_add
+                push 0
                 return
 
             // _ (-x) [acc] → _ (-x) [acc + Σ_c term_c], column by column
@@ -557,14 +598,7 @@ impl BasicSnippet for ObligationRounds {
             // group, for the query q at the cursor
             {label("term_fast")}:
                 pop 1
-                // _ (-x) [acc] x (3q + 2) *stop *rec
-                {&ld(&v_mx)}
-                {&ld(&v_cursor)} push 3 mul addi 2
-                {&ld(&v_groups)} addi {-(group::SIZE as i64)}
-                {&ld(&v_gend)} addi {-(group::SIZE as i64)}
-                pick 6 pick 6 pick 6
-                call {label("term_groups")}
-                place 6 place 6 place 6 pop 4
+                {&term_fast_body}
                 push 0
                 return
 
@@ -970,12 +1004,26 @@ impl BasicSnippet for ObligationRounds {
                 push 0 {&st(&v_c)}
                 call {label("prepare_loop")}
                 push 1 {&st(&v_fast)}
+                push 1 {&st(&v_same)}
+                {&ld(&v_page)} addi {col::EXP} read_mem 1 pop 1 {&st(&v_e0)}
                 push 0 {&st(&v_tot)}
                 push 0 {&st(&v_c)}
                 call {label("fast_loop")}
+                // v_term1: every column has e = 1; v_fastg: every column is
+                // direct, with the same e ∈ {2, 3}
                 push {MAX_GROUPED_POINTS} {&ld(&v_tot)} lt
-                {&ld(&v_fast)} mul {&st(&v_fast)}
+                dup 0 {&ld(&v_fast)} mul {&st(&v_term1)}
+                {&ld(&v_e0)} push 2 eq {&ld(&v_e0)} push 3 eq add
+                {&ld(&v_same)} mul mul {&st(&v_fastg)}
+                {&ld(&v_term1)} {&ld(&v_fastg)} add {&st(&v_fast)}
+                {&ld(&v_fastg)} skiz call {label("g_init")}
                 {&ld(&v_fast)} skiz call {label("groups_build")}
+                return
+
+            // ψ of the direct columns, and b = 1 if e = 3
+            {label("g_init")}:
+                {&ld(&v_page)} addi {col::PSI} {&read_xfe} {&st(&v_psid)}
+                {&ld(&v_e0)} push 3 eq {&st(&v_gb)}
                 return
 
             // v_fast = 1 if every column has e = 1, and v_tot the number of
@@ -983,8 +1031,10 @@ impl BasicSnippet for ObligationRounds {
             {label("fast_loop")}:
                 {&ld(&v_c)} {&ld(&v_ncols)} eq skiz return
                 {&ld(&v_page)} {&ld(&v_c)} push {col::SIZE} mul add {&st(&v_col)}
-                {&col_field(col::EXP)} read_mem 1 pop 1 push 1 eq
-                {&ld(&v_fast)} mul {&st(&v_fast)}
+                {&col_field(col::EXP)} read_mem 1 pop 1
+                dup 0 push 1 eq {&ld(&v_fast)} mul {&st(&v_fast)}
+                {&ld(&v_e0)} eq {&ld(&v_ndirect)} {&ld(&v_c)} lt mul
+                {&ld(&v_same)} mul {&st(&v_same)}
                 {&col_field(col::M)} read_mem 1 pop 1 {&ld(&v_tot)} add {&st(&v_tot)}
                 {&ld(&v_c)} addi 1 {&st(&v_c)}
                 recurse
