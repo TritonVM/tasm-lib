@@ -17,7 +17,8 @@ use super::master_table::air_constraint_evaluation::MemoryLayout;
 use crate::arithmetic::bfe::primitive_root_of_unity::PrimitiveRootOfUnity;
 use crate::array::horner_evaluation::HornerEvaluation;
 use crate::array::horner_rows::{
-    HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_powers, write_powers_times_top,
+    HornerOfTwoRows, HornerOfXfes, PACKED_SHIFT_SLOT, write_alpha_powers, write_packed_shift,
+    write_powers, write_powers_times_top,
 };
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
 use crate::hashing::algebraic_hasher::sample_scalars_static_length_dyn_malloc::SampleScalarsStaticLengthDynMalloc;
@@ -26,6 +27,8 @@ use crate::verifier::challenges;
 use crate::verifier::claim::instantiate_fiat_shamir_with_claim::InstantiateFiatShamirWithClaim;
 use crate::verifier::claim::shared::claim_type;
 use crate::verifier::master_table::divide_out_zerofiers::DivideOutZerofiers;
+use crate::verifier::master_table::verify_divined_table_rows::VerifyDivinedTableRows;
+use crate::verifier::master_table::verify_divined_table_rows::secret_input_for_rows;
 use crate::verifier::master_table::verify_table_rows::ColumnType;
 use crate::verifier::master_table::verify_table_rows::VerifyTableRows;
 use crate::verifier::master_table::zerofiers_inverse::ZerofiersInverse;
@@ -40,6 +43,7 @@ use crate::verifier::stir::ProofHints;
 use crate::verifier::vm_proof_iter::dequeue_next_as::DequeueNextAs;
 use crate::verifier::vm_proof_iter::drop::Drop;
 use crate::verifier::vm_proof_iter::new::New;
+use triton_vm::table::master_table::merkle_leaf;
 
 /// The number of proof items in each full round of STIR.
 pub(crate) const NUM_PROOF_ITEMS_PER_LDT_ROUND: usize = 3;
@@ -133,8 +137,9 @@ impl StarkVerify {
         proof: &Proof,
         claim: &Claim,
     ) {
-        let (mut digests, _, _) = self.replay_rust_verifier_transcript(proof, claim);
+        let (mut digests, _, _, mut tokens) = self.replay_rust_verifier_transcript(proof, claim);
         nondeterminism.digests.append(&mut digests);
+        nondeterminism.individual_tokens.append(&mut tokens);
     }
 
     fn extract_nondeterministic_digests(&self, proof: &Proof, claim: &Claim) -> Vec<Digest> {
@@ -151,17 +156,14 @@ impl StarkVerify {
         &self,
         proof: &Proof,
         claim: &Claim,
-    ) -> (Vec<Digest>, ProofHints, Tip5) {
-        fn extract_paths<R: BFieldCodec>(
+    ) -> (Vec<Digest>, ProofHints, Tip5, Vec<BFieldElement>) {
+        fn extract_paths(
             indices: Vec<usize>,
-            leaf_preimages: Vec<R>,
+            leafs: Vec<Digest>,
             tree_height: u32,
             authentication_structure: Vec<Digest>,
         ) -> Vec<Vec<Digest>> {
-            let indexed_leafs = indices
-                .into_iter()
-                .zip(leaf_preimages.iter().map(Tip5::hash))
-                .collect();
+            let indexed_leafs = indices.into_iter().zip(leafs).collect();
             MerkleTreeInclusionProof {
                 tree_height,
                 indexed_leafs,
@@ -280,9 +282,13 @@ impl StarkVerify {
             .unwrap()
             .try_into_authentication_structure()
             .unwrap();
+        let main_words = main_table_rows
+            .iter()
+            .map(|row| row.to_vec())
+            .collect::<Vec<_>>();
         let main_tree_auth_paths = extract_paths(
             indices.clone(),
-            main_table_rows,
+            main_words.iter().map(|w| merkle_leaf(w)).collect(),
             tree_height,
             main_authentication_structure,
         );
@@ -298,9 +304,13 @@ impl StarkVerify {
             .unwrap()
             .try_into_authentication_structure()
             .unwrap();
+        let aux_words = aux_table_rows
+            .iter()
+            .map(|row| row.iter().flat_map(|x| x.coefficients).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
         let aux_tree_auth_paths = extract_paths(
             indices.clone(),
-            aux_table_rows,
+            aux_words.iter().map(|w| merkle_leaf(w)).collect(),
             tree_height,
             aux_authentication_structure,
         );
@@ -318,7 +328,7 @@ impl StarkVerify {
             .unwrap();
         let quot_tree_auth_paths = extract_paths(
             indices.clone(),
-            quot_table_rows,
+            quot_table_rows.iter().map(Tip5::hash).collect(),
             tree_height,
             quot_authentication_structure,
         );
@@ -342,6 +352,11 @@ impl StarkVerify {
             [stir_digests, stark_digests].concat(),
             stir_hints,
             proof_stream.sponge,
+            [
+                secret_input_for_rows(&main_words),
+                secret_input_for_rows(&aux_words),
+            ]
+            .concat(),
         )
     }
 }
@@ -482,6 +497,7 @@ impl BasicSnippet for StarkVerify {
         const QUOT_SLOT: usize = MasterMainTable::NUM_COLUMNS + MasterAuxTable::NUM_COLUMNS;
         const R_SLOT: usize =
             QUOT_SLOT + NUM_RANDOMIZED_QUOTIENT_SEGMENTS + NUM_DEEP_CODEWORD_COMPONENTS;
+        let leaf_alpha = library.kmalloc(EXTENSION_DEGREE as u32);
         let beqd_powers = [
             write_powers(
                 2,
@@ -508,21 +524,24 @@ impl BasicSnippet for StarkVerify {
             ),
             write_powers_times_top(1, R_SLOT, NUM_QUOTIENT_SEGMENTS),
             write_alpha_powers(),
+            write_packed_shift(),
+            triton_asm!(
+                dup 0 addi 2 read_mem 3 pop 1
+                push {leaf_alpha.write_address()} write_mem 3 pop 1
+            ),
         ]
         .concat();
-        let verify_main_table_rows = library.import(Box::new(VerifyTableRows {
+        let verify_main_table_rows = library.import(Box::new(VerifyDivinedTableRows {
             column_type: ColumnType::Main,
+            alpha_address: leaf_alpha.write_address(),
         }));
-        let verify_aux_table_rows = library.import(Box::new(VerifyTableRows {
+        let verify_aux_table_rows = library.import(Box::new(VerifyDivinedTableRows {
             column_type: ColumnType::Aux,
+            alpha_address: leaf_alpha.write_address(),
         }));
         let verify_quotient_segments = library.import(Box::new(VerifyTableRows {
             column_type: ColumnType::Quotient,
         }));
-        let inner_product_three_rows_with_weights_bfe_main =
-            library.import(Box::new(HornerOfTwoRows {
-                main_is_extension: false,
-            }));
         let inner_product_three_rows_with_weights_xfe_main =
             library.import(Box::new(HornerOfTwoRows {
                 main_is_extension: true,
@@ -816,10 +835,13 @@ impl BasicSnippet for StarkVerify {
             // _ fri_gen domain_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt)
 
 
-            dup 6
-            dup 6
-            dup 4
-            call {inner_product_three_rows_with_weights_bfe_main} // expect arguments: *aux *main *ws
+            // the rows' batched values, which the row verification left in
+            // the rows' first words: main + α^NUM_PACKED_MAIN·aux
+            dup 6 addi 2 read_mem 3 pop 1
+            dup 5 addi {3 * PACKED_SHIFT_SLOT + 2} read_mem 3 pop 1
+            xx_mul
+            dup 8 addi 2 read_mem 3 pop 1
+            xx_add
             hint main_and_aux_opened_row_element: Xfe = stack[0..3]
             // _ fri_gen domain_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_xfe *beqd_ws *oodpnts (-fdom_pnt) [be_opnd_elem]
 
@@ -1868,7 +1890,8 @@ pub mod tests {
             FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
         )
         .unwrap();
-        let (_, _, rust_sponge) = snippet.replay_rust_verifier_transcript(&proof, &claim_for_proof);
+        let (_, _, rust_sponge, _) =
+            snippet.replay_rust_verifier_transcript(&proof, &claim_for_proof);
         let tasm_sponge = sponge_at_end_of_transcript(vm_state, &snippet.stark);
         verify_sponge_equivalence(&Some(rust_sponge), &Some(tasm_sponge));
 

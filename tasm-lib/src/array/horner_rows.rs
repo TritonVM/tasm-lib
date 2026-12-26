@@ -108,8 +108,22 @@ fn ext_tail(n: usize) -> Vec<LabelledInstruction> {
     }
 }
 
+/// The number of packed elements of a main row: the extension field elements
+/// of 3 consecutive main columns each; see
+/// `triton_vm::table::master_table::merkle_leaf_words`.
+pub const NUM_PACKED_MAIN: usize = MasterMainTable::NUM_COLUMNS.div_ceil(3);
+
+/// The slot of the weights region that holds α^[`NUM_PACKED_MAIN`]; see
+/// [`write_packed_shift`].
+pub const PACKED_SHIFT_SLOT: usize = 4;
+
 /// Replacement of `InnerProductOfThreeRowsWithWeights`: the batched value of a
-/// main row and an auxiliary row, `Σ_i main_i·α^i + Σ_j aux_j·α^(NUM_MAIN + j)`.
+/// main row and an auxiliary row. For a base field main row, as `b_horner3`
+/// wants it, `Σ_i main_i·α^i + Σ_j aux_j·α^(NUM_MAIN + j)`. For an extension
+/// field main row, the out-of-domain row, with the main columns packed as the
+/// Merkle leaves pack them: `Σ_k α^k·(m_3k + x·m_(3k+1) + x²·m_(3k+2)) +
+/// α^K·Σ_j aux_j·α^j`, for `K` = [`NUM_PACKED_MAIN`]; this needs α^K in slot
+/// [`PACKED_SHIFT_SLOT`] of `*ws`.
 ///
 /// ```text
 /// BEFORE: _ *aux *main *ws
@@ -159,6 +173,10 @@ impl BasicSnippet for HornerOfTwoRows {
         const NUM_AUX: usize = MasterAuxTable::NUM_COLUMNS;
         const NUM_MAIN: usize = MasterMainTable::NUM_COLUMNS;
 
+        if self.main_is_extension {
+            return self.packed_code();
+        }
+
         let aux_steps = vec![triton_instr!(x_horner3); NUM_AUX / 3];
         let main_steps = if self.main_is_extension {
             vec![triton_instr!(x_horner3); NUM_MAIN / 3]
@@ -191,6 +209,90 @@ impl BasicSnippet for HornerOfTwoRows {
                 return
         )
     }
+}
+
+impl HornerOfTwoRows {
+    fn packed_code(&self) -> Vec<LabelledInstruction> {
+        const NUM_AUX: usize = MasterAuxTable::NUM_COLUMNS;
+        const NUM_MAIN: usize = MasterMainTable::NUM_COLUMNS;
+
+        let aux_steps = vec![triton_instr!(x_horner3); NUM_AUX / 3];
+        let main_steps = vec![triton_instr!(x_horner3); NUM_MAIN / 3];
+        // `_ *main → _ [acc] p`: the highest packed element, which has the
+        // `NUM_MAIN % 3` last columns, and the address of the last word of
+        // the remaining columns
+        let last_word = 3 * NUM_MAIN - 1;
+        let head = match NUM_MAIN % 3 {
+            0 => triton_asm!(addi {last_word} push 0 push 0 push 0 pick 3),
+            1 => triton_asm!(addi {last_word} read_mem 3),
+            _ => triton_asm!(
+                addi {last_word} read_mem 3 place 3
+                push 0 push 1 push 0 xx_mul
+                pick 3 read_mem 3 place 6
+                xx_add pick 3
+            ),
+        };
+
+        triton_asm!(
+            {self.entrypoint()}:
+                // _ *aux *main *ws
+                dup 2 dup 1
+                {&push_scratch_and_powers()}
+                pick 12
+                {&ext_head(NUM_AUX)}
+                {&aux_steps}
+                pop 1
+                {&drop_powers()}
+                // _ *aux *main *ws [Σ_j aux_j·α^j]
+                dup 3 addi {3 * PACKED_SHIFT_SLOT + 2} read_mem 3 pop 1 xx_mul
+                // _ *aux *main *ws [T]
+                pick 4 pick 4
+                // _ *aux [T] *main *ws
+                push 0 push 0 push 0 pick 3
+                addi 2 read_mem 3 pop 1
+                push 1 push 0 push 0
+                push 0 push 1 push 0
+                // _ *aux [T] *main g g g [α] [x²] [x]
+                pick 12
+                {&head}
+                // _ *aux [T] g g g [α] [x²] [x] [acc] p
+                {&main_steps}
+                pop 1
+                {&drop_powers()}
+                xx_add
+                pick 3 pop 1
+                return
+        )
+    }
+}
+
+/// `_ *ws → _ *ws`, with α in slot 0: writes α^[`NUM_PACKED_MAIN`] to slot
+/// [`PACKED_SHIFT_SLOT`], by square-and-multiply.
+pub fn write_packed_shift() -> Vec<LabelledInstruction> {
+    let exponent = NUM_PACKED_MAIN;
+    let bits = (0..exponent.ilog2())
+        .rev()
+        .map(|i| (exponent >> i) & 1 == 1);
+    let steps = bits
+        .flat_map(|bit| {
+            let square = triton_asm!(dup 2 dup 2 dup 2 xx_mul);
+            if bit {
+                [square, triton_asm!(dup 5 dup 5 dup 5 xx_mul)].concat()
+            } else {
+                square
+            }
+        })
+        .collect::<Vec<_>>();
+    triton_asm!(
+        // _ *ws
+        dup 0 addi 2 read_mem 3 pop 1
+        dup 2 dup 2 dup 2
+        // _ *ws [α] [α]
+        {&steps}
+        // _ *ws [α] [α^K]
+        dup 6 addi {3 * PACKED_SHIFT_SLOT} write_mem 3 pop 1
+        pop 3
+    )
 }
 
 /// Replacement of `InnerProductOfXfes`: `Σ_i values_i·α^i`.
@@ -287,6 +389,8 @@ pub fn write_powers_times_top(src: usize, dst: usize, count: usize) -> Vec<Label
 mod tests {
     use std::collections::HashMap;
 
+    use twenty_first::math::traits::ModPowU32;
+
     use super::*;
 
     fn run(
@@ -301,10 +405,9 @@ mod tests {
     }
 
     fn alpha_ram(ws: u64, alpha: XFieldElement, ram: &mut HashMap<BFieldElement, BFieldElement>) {
-        for (slot, p) in [alpha, alpha * alpha, alpha * alpha * alpha]
-            .into_iter()
-            .enumerate()
-        {
+        let shift = alpha.mod_pow_u32(NUM_PACKED_MAIN as u32);
+        let powers = [alpha, alpha * alpha, alpha * alpha * alpha, xfe!(0), shift];
+        for (slot, p) in powers.into_iter().enumerate() {
             for (i, c) in p.coefficients.into_iter().enumerate() {
                 ram.insert(bfe!(ws + 3 * slot as u64 + i as u64), c);
             }
@@ -385,17 +488,43 @@ mod tests {
                 snippet.code(&mut lib),
             ]
             .concat();
-            let expected = main
-                .iter()
-                .chain(&aux)
-                .rev()
-                .fold(xfe!(0), |acc, &v| acc * alpha + v);
+            let expected = if main_is_extension {
+                let x_powers = [xfe!([1, 0, 0]), xfe!([0, 1, 0]), xfe!([0, 0, 1])];
+                let packed = (0..NM)
+                    .map(|j| main[j] * x_powers[j % 3] * alpha.mod_pow_u32((j / 3) as u32))
+                    .sum::<XFieldElement>();
+                let shift = alpha.mod_pow_u32(NUM_PACKED_MAIN as u32);
+                packed + shift * aux.iter().rev().fold(xfe!(0), |acc, &v| acc * alpha + v)
+            } else {
+                main.iter()
+                    .chain(&aux)
+                    .rev()
+                    .fold(xfe!(0), |acc, &v| acc * alpha + v)
+            };
             assert_eq!(
                 expected.coefficients.to_vec(),
                 run(code, ram),
                 "main ext {main_is_extension}"
             );
         }
+    }
+
+    #[test]
+    fn packed_shift_is_written() {
+        let x = xfe!([7, 11, 13]);
+        let ws = 1000_u64;
+        let mut ram = HashMap::new();
+        for (i, c) in x.coefficients.into_iter().enumerate() {
+            ram.insert(bfe!(ws + i as u64), c);
+        }
+        let code = [
+            triton_asm!(push { ws }),
+            write_packed_shift(),
+            triton_asm!(pop 1 push {ws + 3 * PACKED_SHIFT_SLOT as u64 + 2} read_mem 3 pop 1 halt),
+        ]
+        .concat();
+        let shift = x.mod_pow_u32(NUM_PACKED_MAIN as u32);
+        assert_eq!(shift.coefficients.to_vec(), run(code, ram));
     }
 
     #[test]
