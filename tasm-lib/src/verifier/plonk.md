@@ -185,8 +185,11 @@ the prover supplies in memory.
    values of step 4 in place of the polynomials (error 720).
 5. The verifier writes three obligations with `write_pcs`: W at ζ, Z at ζ
    and ζω, and P at ζ, with the values of step 4, the root of P that is a
-   constant of `PlonkChecks`, and the degree bound d_y plus the number of
-   points: d_y + 1 for W and P, and d_y + 2 for Z. The domain of the
+   constant of `PlonkChecks`, and the degree bound d_y − 2 plus the number
+   of points: d_y − 1 for W and P, and d_y for Z. The quotient of each
+   obligation then has degree bound d_y − 2, and the obligation verifier
+   corrects the three degrees to d_y with the same factor G(ψx, 3) (chapter
+   Obligation Soundness). The domain of the
    obligations is D for a proof of V₂ of padded height 2¹⁹, a parameter of
    `PlonkChecks`. For a proof of V₂ of that padded height, the obligations
    are direct; for one of another padded height, they are not, and get
@@ -215,8 +218,8 @@ List(u, B) be the set of tuples of polynomials of degree less than B that
 agree with u on a common set of at least A := ⌈(1 − δ′)·|D|⌉ points of D. A
 witness of an obligation with degree bound B, on committed words u, lies in
 List(u, B). This set is fixed when u is, before the points and the values of
-the obligation. Let ℓ_W be the largest size of List(u, d_y + 1) over 6-tuples
-u, and ℓ_Z that of List(u, d_y + 2) over 8-tuples u, at radius δ.
+the obligation. Let ℓ_W be the largest size of List(u, d_y − 1) over 6-tuples
+u, and ℓ_Z that of List(u, d_y) over 8-tuples u, at radius δ.
 
 - *Proven regime.* Let L := |List(u, B)| and c_x the number of its members
   that agree with u at x ∈ D, on their common set. Then Σ_x c_x ≥ L·A, and
@@ -235,30 +238,29 @@ u, and ℓ_Z that of List(u, d_y + 2) over 8-tuples u, at radius δ.
   does for the codes of its obligations.
 
 **Lemma 2 (fixed tuple).** If the obligation of P holds at a radius δ′ with
-(1 − δ′)·|D| > d_y + 1, then its only witness is P.
+(1 − δ′)·|D| ≥ d_y, then its only witness is P.
 
 *Proof.* The root of P is a constant of `PlonkChecks`, the root of the
 codewords of P on D. Every opening that verifies against it is a value of
 these codewords, unless the prover has found a collision of Tip5; so the
 committed words of the obligation are the codewords of P. A witness P̃ of
-degree less than d_y + 1 agrees with them, and so with P, on at least
-(1 − δ′)·|D| > d_y + 1 points of D, more than the degree of P̃ − P. So
+degree less than d_y − 1 agrees with them, and so with P, on at least
+(1 − δ′)·|D| ≥ d_y points of D, more than the degree of P̃ − P. So
 P̃ = P. ∎
 
-For direct obligations, δ′ = δ, and (1 − δ)·|D| > d_y + 2 = ρ|D| + 2 in both
+For direct obligations, δ′ = δ, and (1 − δ)·|D| > d_y = ρ|D| in both
 regimes. In the proven regime, 1 − δ ≥ √ρ₋ + η with ρ₋ = ρ − 1/|D|, and
-√ρ − √ρ₋ < 2/|D| (chapter Obligation Soundness), so
-1 − δ > 1/2 − 2/|D| > 1/4 + 2/|D| = ρ + 2/|D|, as |D| > 16. In the
-conjectured regime, 1 − δ = ρ + η with η > 2/|D|.
+√ρ₋ > 1/4 = ρ, as |D| > 16. In the conjectured regime, 1 − δ = ρ + η with
+η > 0.
 
 **Theorem.** Suppose V₂ halts, its three obligations hold at radius δ, and
 the prover has found no collision of Tip5. Then both inputs satisfy the AIR
 relation, except with probability ε₁ over β, γ, r and ε₂ over ζ, where
 
-  ε₁ = ℓ_W·(6kn + (k − 1) + (kN′ − 1))/|𝔼|,  ε₂ = ℓ_W·ℓ_Z·(7d_y + 1)/|𝔼|.
+  ε₁ = ℓ_W·(6kn + (k − 1) + (kN′ − 1))/|𝔼|,  ε₂ = ℓ_W·ℓ_Z·(7d_y − 13)/|𝔼|.
 
 *Proof.* The roots are absorbed before the challenges that follow them, so
-List(u_W, d_y + 1) is fixed before β, γ, r, and List(u_Z, d_y + 2) before ζ.
+List(u_W, d_y − 1) is fixed before β, γ, r, and List(u_Z, d_y) before ζ.
 The binding weights and the blinders are absorbed first. The binding weights
 are 9 words that the sponge of the inner verifier squeezes after absorbing
 every item that x(π) depends on, so the inputs x_{j,t} are fixed before β, γ,
@@ -267,19 +269,19 @@ With Tip5 modeled as a random oracle, as in section *From IOP to
 Non-Interactive Proof* of the chapter Soundness, this happens with
 probability at most Q²/|𝔽|⁹ for a prover that makes Q hash evaluations,
 below the term 3(Q² + 1)/|𝔽|⁵ of that section. The values of step 4 are
-those of a witness W̃ ∈ List(u_W, d_y + 1) at ζ, of a witness
-Z̃ = (z̃, s̃, …) ∈ List(u_Z, d_y + 2) at ζ and ζω, and, by Lemma 2, of P.
-Steps 2 to 4 hold for each W̃ ∈ List(u_W, d_y + 1) and any z̃, s̃, and Step 1
+those of a witness W̃ ∈ List(u_W, d_y − 1) at ζ, of a witness
+Z̃ = (z̃, s̃, …) ∈ List(u_Z, d_y) at ζ and ζω, and, by Lemma 2, of P.
+Steps 2 to 4 hold for each W̃ ∈ List(u_W, d_y − 1) and any z̃, s̃, and Step 1
 for each pair (W̃, Z̃); the union over the lists gives the factors ℓ_W and
 ℓ_W·ℓ_Z.
 
 *Step 1: the identities hold as polynomials.* Let F_C := C − t_C·Z_H, with
 W̃, Z̃ and P in place of W, Z and P. Step 4 of the protocol checks
-F_C(ζ) = 0. Each F_C has degree at most 7d_y + 1: in C_{z,1}, z̃(ωX) has
-degree at most d_y + 1, each of the 6 factors at most d_y, and σ_w degree
-less than n ≤ d_y; every other term has a lower degree. If some F_C is not
+F_C(ζ) = 0. Each F_C has degree at most 7d_y − 13: in C_{z,1}, z̃(ωX) has
+degree at most d_y − 1 and each of the 6 factors at most d_y − 2, as σ_w
+has degree less than n < d_y − 2; every other term has a lower degree. If some F_C is not
 the zero polynomial, then, by the Schwartz–Zippel lemma, F_C(ζ) = 0 with
-probability at most (7d_y + 1)/|𝔼| over ζ. Otherwise every C vanishes on H,
+probability at most (7d_y − 13)/|𝔼| over ζ. Otherwise every C vanishes on H,
 since Z_H does.
 
 *Step 2: the gates.* C_G vanishes on H, so G₀(x) + r·G₁(x) = 0 for every
@@ -331,7 +333,7 @@ By Lemma 1, applied to each copy with Steps 2 to 4, both inputs satisfy the
 AIR relation. The terms of Steps 2 to 4 sum to the numerator of ε₁. ∎
 
 **Round-by-round.** Call a partial transcript of the protocol *doomed* if
-some input fails the AIR relation and, after β, γ, r, no W̃ ∈ List(u_W, d_y + 1)
+some input fails the AIR relation and, after β, γ, r, no W̃ ∈ List(u_W, d_y − 1)
 makes C_G, C_{z,0}, C_{z,1}, C_{s,0}, C_{s,1} and C_{s,2} vanish on H for any
 z̃, s̃, and, after ζ, no pair (W̃, Z̃) of the two lists has F_C(ζ) = 0 for all
 six C. Steps 2 to 4 bound the probability that β, γ, r lift the doom by ε₁.
@@ -356,7 +358,7 @@ that needs the numbers below accepts only proofs of V₂ of padded height 2¹⁹
 
 **Numbers.** At the workload, |D| = 2²², d_y = 2²⁰, k = 2, n = 2¹⁴ and
 N′ = 1,034. Then 6kn + (k − 1) + (kN′ − 1) = 196,608 + 1 + 2,067 = 198,676
-≈ 2^17.60, and 7d_y + 1 = 7,340,033 ≈ 2^22.81. The obligations need STIR
+≈ 2^17.60, and 7d_y − 13 = 7,340,019 ≈ 2^22.81. The obligations need STIR
 (chapter Obligation Soundness). At padded height 2¹⁹, the optimization of the
 chapter STIR Soundness in triton-vm's `soundness_doc.rs` chooses η = 2⁻²¹ in
 the proven regime and η = 2^−4.10 in the conjectured one; the list sizes
@@ -365,14 +367,17 @@ values, computed with the functions of that file. log₂ |𝔼| = 192.00.
 
 | Regime | log₂ ℓ_W | log₂ ℓ_Z | log₂ ε₁ | log₂ ε₂ |
 | :--- | ---: | ---: | ---: | ---: |
-| Proven | 42.00 | none | 42.00 + 17.60 − 192.00 = −132.40 | none |
+| Proven | 19.00 | 20.00 | 19.00 + 17.60 − 192.00 = −155.40 | 19.00 + 20.00 + 22.81 − 192.00 = −130.19 |
 | Conjectured | 19.06 | 19.06 | 19.06 + 17.60 − 192.00 = −155.34 | 19.06 + 19.06 + 22.81 − 192.00 = −131.07 |
 
 In the proven regime, η = 2⁻²¹ = 2/|D| leaves A = |D|/2 + 1 agreeing
-points, so A² ≤ |D|·(d_y + 2), and the bound of section Lists does not bound
-List(u, d_y + 2): the theorem gives no bound in the proven regime at padded
-height 2¹⁹ (open item 5). The same η is not larger than 2/|D|, which the
-chapter Obligation Soundness requires. In the conjectured regime, ε₂ is
+points, so A² − |D|·B = |D|·(d_y − B + 1) + 1 and the bound of section
+Lists is 2^19.00 for B = d_y − 1 and 2^20.00 for B = d_y. Each unit of
+degree bound above d_y subtracts |D| from A² − |D|·B: at d_y + 1, the bound
+is 2⁴², and at d_y + 2 there is none. This is why no obligation has a degree
+bound above d_y. In the
+proven regime, ε₁ and ε₂ are below the round-by-round error of the proof of
+V₂ at padded height 2¹⁹, 2^−84.00. In the conjectured regime, ε₂ is
 larger than the round-by-round error of the proof of V₂ at padded height 2¹⁹,
 2^−142.01, so ε₂ determines the conjectured security of V₂ (open item 4).
 
@@ -508,11 +513,8 @@ verifier accepts (c_j, π′_j). ∎
    record 1: a proof of more than 3·2³⁰ words would reach it.
 4. In the conjectured regime, ε₂ is larger than the round-by-round error of
    the proof of V₂ (section [Soundness](#soundness)). Checking the identities
-   at a second point ζ′ would square the factor (7d_y + 1)/|𝔼|, at the cost
+   at a second point ζ′ would square the factor (7d_y − 13)/|𝔼|, at the cost
    of the values and obligations at ζ′ and ζ′ω.
-5. In the proven regime at padded height 2¹⁹, the radius δ lies so close to
-   the Johnson radius of RS[D, d_y] that the witnesses of degree bound
-   d_y + 2 have no list bound (section [Soundness](#soundness)). Degree
-   bounds of at most d_y, with the degree correction of the obligations,
-   would put the witnesses into RS[D, d_y], whose list size is 2²⁰; their
-   cost in the verifier is not measured.
+5. The chapter Obligation Soundness requires η > 2/|D|. At padded height
+   2¹⁹, the proven regime has η = 2/|D|. The chapter uses the requirement
+   for δ < 1 − √ρ, which holds for η > √ρ − √ρ₋, and √ρ − √ρ₋ < 2/|D|.
