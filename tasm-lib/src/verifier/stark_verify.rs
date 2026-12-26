@@ -2277,15 +2277,25 @@ pub mod tests {
         let ldt = stark.ldt(aet.padded_height()).unwrap();
         let log2_d = ldt.initial_domain().len().ilog2();
         let d = stark.ldt_degree_bound(&*ldt);
+        // SHRINK=k: the witnesses lie on a domain 2^k times shorter than D,
+        // with degree bound a quarter of its length, so that each obligation
+        // gets a round
+        let shrink: u32 = std::env::var("SHRINK").map_or(0, |k| k.parse().unwrap());
+        let log2_l = log2_d - shrink;
+        let num_coefficients = if shrink > 0 {
+            (1 << (log2_l - 2)) - 2
+        } else {
+            d - 1
+        };
         let witnesses = shapes
             .iter()
             .zip(points)
             .map(|(&(width, _), points)| ObligationWitness {
                 coefficients: (0..width)
-                    .map(|_| (0..d - 1).map(|_| rng.random()).collect())
+                    .map(|_| (0..num_coefficients).map(|_| rng.random()).collect())
                     .collect(),
                 domain_offset: bfe!(7),
-                log2_domain_length: log2_d,
+                log2_domain_length: log2_l,
                 points,
             })
             .collect_vec();
@@ -2296,7 +2306,9 @@ pub mod tests {
                 // correction is the identity; PLONK_BOUNDS: declare
                 // d_y + m - 2, the degree bounds of `PlonkChecks`
                 let m = w.points.len();
-                let bound = if std::env::var("DEGREE_PLUS_M").is_ok() {
+                let bound = if shrink > 0 {
+                    num_coefficients + 2
+                } else if std::env::var("DEGREE_PLUS_M").is_ok() {
                     d + m
                 } else if std::env::var("PLONK_BOUNDS").is_ok() {
                     d + m - 2
