@@ -735,6 +735,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         // deferring: the record, and the exponent of the leaf records' third
         // word, n + 1 of the previous round, 0 in the first call
         let v_record = alloc(1);
+        let v_path = alloc(1);
         let v_xexp = alloc(1);
 
         let ld = |a: &StaticAllocation| triton_asm!(push {a.read_address()} read_mem {a.num_words()} pop 1);
@@ -944,38 +945,36 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 dup {r} addi 2 write_mem 3 pop 1
             )
         };
-        // _ count u *leaf x -> _ count u: the record of the leaf, x and x^k,
-        // or, deferring, as `deferred::LEAF_RECORD` says
+        // _ *rec x -> _ *rec': the record of the leaf, x and x^k, or,
+        // deferring, as `deferred::LEAF_RECORD` says
         let leaf_record = if self.defer {
             triton_asm!(
                 push 0 push 1
                 {&ld(&v_xexp)} dup 3 push {omega.inverse()} mul pow
                 dup 3 {&pow_k}
                 pick 4
-                {&ld(&v_ybase)} dup 7 push {RECORD} mul add
-                write_mem 5 pop 2
+                pick 5
+                write_mem 5
             )
         } else {
             triton_asm!(
                 dup 0 {&pow_k} pick 1
-                {&ld(&v_ybase)} dup 4 push {RECORD} mul add
-                write_mem 2 pop 2
+                pick 2
+                write_mem 2 addi {RECORD - 2}
             )
         };
-        // _ count u
+        // _ *end *leaf *upos *rec, each pointer advanced by its stride
         let unique_loop_code = triton_asm!(
             {unique_loop}:
-                dup 1 dup 1 eq skiz return
-                {&ld(&v_leafs)} dup 1 push {leaf_stride} mul add addi 1
-                // _ count u *leaf
-                dup 0 addi 1 read_mem 2 pop 1
+                dup 3 dup 3 eq skiz return
+                dup 2 addi 1 read_mem 2 pop 1
                 push {leaf_words + 1} eq assert error_id {Self::WRONG_LEAF_SIZE_INDICATOR}
                 push {FOLDING_FACTOR} eq assert error_id {Self::WRONG_LEAF_LENGTH}
                 // root of the query: x = offset · generator^f
-                {&ld(&v_upos)} dup 2 add read_mem 1 pop 1
+                pick 1 read_mem 1 addi 2 place 2
                 {&ld(&v_dom_gen)} pow {&ld(&v_dom_off)} mul
                 {&leaf_record}
-                addi 1
+                pick 2 addi {leaf_stride} place 2
                 recurse
         );
         // _ *u map_L mask rem m -> _ *u map_L mask 0 m'
@@ -1198,9 +1197,11 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
 
                 // the record of every distinct leaf
                 {&set_xexp}
-                {&ld(&v_count)} push 0
+                {&ld(&v_leafs)} addi 1
+                dup 0 {&ld(&v_count)} push {leaf_stride} mul add swap 1
+                {&ld(&v_upos)} {&ld(&v_ybase)}
                 call {unique_loop}
-                pop 2
+                pop 4
                 return
 
             // Dequeue the next proof item, a `StirResponse`, and return its
@@ -1576,6 +1577,44 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 recurse
 
         );
+        let path_label = |v: usize| format!("{merkle_leaf_loop}_v{v}");
+        let mut path_dispatch = vec![];
+        let mut path_loops = vec![];
+        for v in 0..8 {
+            path_dispatch.extend(triton_asm!(
+                {&ld(&v_path)} push {v} eq skiz call {path_label(v)}
+            ));
+            let path = [
+                vec![triton_asm!(merkle_step); v % 4].concat(),
+                if v >= 4 {
+                    triton_asm!(call { merkle_traverse })
+                } else {
+                    vec![]
+                },
+            ]
+            .concat();
+            path_loops.extend(triton_asm!(
+                // _ L *u_end *u *leaf [root]
+                {path_label(v)}:
+                    dup 6 dup 8 eq skiz return
+                    push 1 dup 9 dup 8 read_mem 1 pop 1 add
+                    // _ L *u_end *u *leaf [root] 1 (node index L + f)
+                    // `hash_varlen` of the 3k words of the leaf, inlined.
+                    // `sponge_absorb_mem` overwrites the 4 words below the pointer.
+                    push 0 push 0 push 0 push 0 dup 11
+                    sponge_init
+                    {&leaf_hash}
+                    pop 4
+                    sponge_squeeze pick 9 pick 9 pick 9 pick 9 pick 9 pop 5
+                    {&path}
+                    // _ L *u_end *u *leaf [root] 1 1 [computed root]
+                    pick 5 pop 1 pick 5 pop 1
+                    assert_vector error_id {Self::WRONG_MERKLE_ROOT}
+                    pick 5 addi {leaf_stride} place 5
+                    pick 6 addi 1 place 6
+                    recurse
+            ));
+        }
         let part_6 = triton_asm!(
             // _ n c, over the calls of `process_queries`
             {merkle_loop}:
@@ -1587,30 +1626,19 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 addi 1
                 recurse
 
-            // _ L *u_end *u *leaf [root], with *leaf the leaf's first value
+            // _ L *u_end *u *leaf [root], with *leaf the leaf's first value:
+            // the variant of the path for the tree of height h = log₂ L,
+            // r = h mod 4 single steps, then steps of four if h ≥ 4
             {merkle_leaf_loop}:
-                dup 6 dup 8 eq skiz return
-                push 1 dup 9 dup 8 read_mem 1 pop 1 add
-                // _ L *u_end *u *leaf [root] 1 (node index L + f)
-                // `hash_varlen` of the 3k words of the leaf, inlined.
-                // `sponge_absorb_mem` overwrites the 4 words below the pointer.
-                push 0 push 0 push 0 push 0 dup 11
-                sponge_init
-                {&leaf_hash}
-                pop 4
-                sponge_squeeze pick 9 pick 9 pick 9 pick 9 pick 9 pop 5
-                // The node index is at least 2, and f < L by its mask.
-                call {merkle_traverse}
-                // _ L *u_end *u *leaf [root] 1 1 [computed root]
-                pick 5 pop 1 pick 5 pop 1
-                assert_vector error_id {Self::WRONG_MERKLE_ROOT}
-                pick 5 addi {leaf_stride} place 5
-                pick 6 addi 1 place 6
-                recurse
+                dup 8 log_2_floor push 4 swap 1 div_mod
+                swap 1 push 0 eq push 0 eq push 4 mul add {&st(&v_path)}
+                {&path_dispatch}
+                return
 
             {merkle_traverse}:
-                merkle_step
+                merkle_step merkle_step merkle_step merkle_step
                 recurse_or_return
+            {&path_loops}
         );
 
         // Deferring: instead of the checks of `finish`, write their inputs to

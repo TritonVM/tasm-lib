@@ -2,6 +2,7 @@ use triton_vm::prelude::*;
 
 use crate::list::LIST_METADATA_SIZE;
 use crate::prelude::*;
+use crate::verifier::eval_arg::compute_terminal_dyn_sized_dynamic_slice::ComputeTerminalDynSizedDynamicSlice;
 
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Hash)]
 pub struct ComputeTerminalDynSizedDynamicSymbols;
@@ -26,98 +27,17 @@ impl BasicSnippet for ComputeTerminalDynSizedDynamicSymbols {
         "tasmlib_verifier_eval_arg_compute_terminal_dyn_sized_dynamic_symbols".into()
     }
 
-    fn code(&self, _library: &mut Library) -> Vec<LabelledInstruction> {
-        let entrypoint = self.entrypoint();
-        let loop_label = format!("{entrypoint}_loop");
-
-        let metadata_size_plus_one = LIST_METADATA_SIZE + 1;
+    fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
+        let slice = library.import(Box::new(ComputeTerminalDynSizedDynamicSlice));
         triton_asm!(
-            {entrypoint}:
+            {self.entrypoint()}:
                 // _ [challenge] [initial] *symbols
-
                 read_mem 1
-                // _ [challenge] [initial] symbols_len (*symbols - 1)
-
-                push {metadata_size_plus_one}
-                add
-                // _ [challenge] [initial] symbols_len *first_bfe
-
+                addi {LIST_METADATA_SIZE + 1}
                 swap 1
-                dup 1
-                // _ [challenge] [initial] *first_bfe symbols_len *first_bfe
-
-                add
-                // _ [challenge] [initial] *first_bfe (*last_bfe + 1)
-
-                swap 1
-                // _ [challenge] [initial] (*last_bfe + 1) *first_bfe
-                // _ [challenge] initial_2 initial_1 initial_0 (*last_bfe + 1) *first_bfe
-
-                swap 4
-                // _ [challenge] *first_bfe initial_1 initial_0 (*last_bfe + 1) initial_2
-
-                swap 1
-                // _ [challenge] *first_bfe initial_1 initial_0 initial_2 (*last_bfe + 1)
-
-                swap 3
-                // _ [challenge] *first_bfe (*last_bfe + 1) initial_0 initial_2 initial_1
-
-                swap 1
-                // _ [challenge] *first_bfe (*last_bfe + 1) initial_0 initial_1 initial_2
-
-                swap 2
-                // _ [challenge] *first_bfe (*last_bfe + 1) initial_2 initial_1 initial_0
-
-                call {loop_label}
-                // _ [challenge] (*last_bfe + 1) (*last_bfe + 1) [acc]
-
-                swap 5
-                pop 1
-                swap 5
-                pop 1
-                swap 5
-                pop 1
-                // _  [acc] (*last_bfe + 1) (*last_bfe + 1)
-
-                pop 2
-                // _  [acc]
-
+                // _ [challenge] [initial] *first_bfe symbols_len
+                call {slice}
                 return
-
-            // Invariant: [challenge] *next_bfe (*last_bfe + 1) [acc]
-            {loop_label}:
-                dup 4
-                dup 4
-                eq
-                skiz
-                    return
-                //  [challenge] *next_bfe (*last_bfe + 1) [acc]
-
-                dup 7
-                dup 7
-                dup 7
-                // [challenge] *next_bfe (*last_bfe + 1) [acc] [challenge]
-
-                xx_mul
-                // [challenge] *next_bfe (*last_bfe + 1) [acc * challenge]
-
-                dup 4
-                read_mem 1
-                // [challenge] *next_bfe (*last_bfe + 1) [acc * challenge] next_bfe (*next_bfe - 1)
-
-                push 2
-                add
-                // [challenge] *next_bfe (*last_bfe + 1) [acc * challenge] next_bfe *next_bfe'
-
-                swap 6
-                pop 1
-                // [challenge] *next_bfe' (*last_bfe + 1) [acc * challenge] next_bfe
-
-                add
-                // [challenge] *next_bfe' (*last_bfe + 1) [acc * challenge + next_bfe]
-
-                // [challenge] *next_bfe' (*last_bfe + 1) [acc']
-                recurse
         )
     }
 }

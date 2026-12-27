@@ -32,8 +32,13 @@ pub const Z_WIDTH: usize = 8;
 pub const P_COPY_WIDTH: usize = 8;
 
 /// The width of `P`: the columns of each copy, then `q_in`, which the copies
-/// share.
+/// share. If the keys of the two inner proofs are equal, so are the circuits
+/// of the copies, and `P` has the columns of copy 0 and `q_in` alone,
+/// [`P_WIDTH_EQUAL`] of them; the values of copy 1 are then those of copy 0.
 pub const P_WIDTH: usize = COPIES * P_COPY_WIDTH + 1;
+
+/// The width of `P` if the keys of the two inner proofs are equal.
+pub const P_WIDTH_EQUAL: usize = P_COPY_WIDTH + 1;
 
 /// The generator of `𝔽^×` whose powers `g^0, …, g^5` are the labels
 /// `μ_w δ^j` of the wires, with `μ_w = g^w` and `δ = g^3`.
@@ -89,7 +94,8 @@ mod slot {
     pub const BETA_ZETA: usize = 20;
     /// The Horner value of the input of copy 1.
     pub const V1: usize = 21;
-    /// The root of `P` for the keys of the inner proofs, and 1 once found.
+    /// The root of `P` for the keys of the inner proofs, and 1 once found;
+    /// the word after the found flag is 1 if the keys are equal.
     pub const ROOT_P: usize = 22;
     pub const FOUND: usize = 24;
     pub const COUNT: usize = 25;
@@ -151,9 +157,11 @@ impl PlonkChecks {
         BFieldElement::primitive_root_of_unity(self.n()).unwrap()
     }
 
-    /// The obligations, for given roots, point and values.
+    /// The obligations, for given roots, point and values; `equal` if the
+    /// keys of the two inner proofs are.
     pub fn obligations(
         &self,
+        equal: bool,
         root_w: Digest,
         root_z: Digest,
         root_p: Digest,
@@ -171,7 +179,7 @@ impl PlonkChecks {
                 values: values.to_vec(),
             };
         let zeta_next = zeta * self.omega();
-        vec![
+        let mut obligations = vec![
             obligation(root_w, W_WIDTH, vec![zeta], &values[..val::Z]),
             obligation(
                 root_z,
@@ -180,12 +188,17 @@ impl PlonkChecks {
                 &values[val::Z..val::P],
             ),
             obligation(root_p, P_WIDTH, vec![zeta], &values[val::P..]),
-        ]
+        ];
+        if equal {
+            let p = [&values[val::P..val::q(1, 0)], &values[val::Q_IN..]].concat();
+            obligations[2] = obligation(root_p, P_WIDTH_EQUAL, vec![zeta], &p);
+        }
+        obligations
     }
 
     /// The source of every word of the obligation stream, found by encoding
     /// obligations whose variable words are distinct markers.
-    fn stream_sources(&self) -> Vec<Source> {
+    fn stream_sources(&self, equal: bool) -> Vec<Source> {
         const MARKER: u64 = 1 << 40;
         let mut sources = vec![];
         let mut mark = |source| {
@@ -205,7 +218,7 @@ impl PlonkChecks {
         let values = (0..val::COUNT)
             .map(|t| XFieldElement::new(std::array::from_fn(|i| mark(Source::Value(3 * t + i)))))
             .collect::<Vec<_>>();
-        let mut obligations = self.obligations(root_w, root_z, root_p, zeta, &values);
+        let mut obligations = self.obligations(equal, root_w, root_z, root_p, zeta, &values);
         obligations[1].points[1] = zeta_next;
 
         Obligation::stream(&obligations)
@@ -427,10 +440,11 @@ impl BasicSnippet for PlonkChecks {
             .roots
             .iter()
             .enumerate()
-            .map(|(i, (_, root))| {
+            .map(|(i, (code, root))| {
                 let words = root.values().iter().rev().map(|w| format!("push {w} ")).collect::<String>();
+                let equal = u64::from(code >> 16 == code & 0xffff);
                 format!(
-                    "{}: {words} push {root_p} write_mem 5 pop 1 push 1 push {found} write_mem 1 pop 1 return\n",
+                    "{}: {words} push {root_p} write_mem 5 pop 1 push {equal} push 1 push {found} write_mem 2 pop 1 return\n",
                     root_label(i)
                 )
             })
@@ -564,7 +578,22 @@ impl BasicSnippet for PlonkChecks {
             v = s(slot::V),
             v1 = s(slot::V1),
         );
-        b.code = select_root + "\n" + &transcript + "\n" + &horner + "\n";
+        // equal keys: the values of P of copy 1 are those of copy 0
+        let equal = found + bfe!(1);
+        let copy_p_label = format!("{entrypoint}_copy_p");
+        let copy_p = (0..P_COPY_WIDTH)
+            .map(|k| {
+                let (from, to) = (3 * val::q(0, k) + 2, 3 * val::q(1, k));
+                format!("dup 0 addi {from} read_mem 3 pop 1 dup 3 addi {to} write_mem 3 pop 1\n")
+            })
+            .collect::<String>();
+        let copy_p = format!("{copy_p_label}: {copy_p} return\n");
+        b.code = select_root
+            + "\n"
+            + &transcript
+            + "\n"
+            + &horner
+            + &format!("\npush {equal} read_mem 1 pop 1 skiz call {copy_p_label}\n");
 
         // v = V_0 + ρ V_1, ρ = r^(3m)
         b.pow(slot::R, 3 * self.num_input_rows as u64);
@@ -714,8 +743,7 @@ impl BasicSnippet for PlonkChecks {
         b.check(val::T_Z1);
         assert_eq!(0, b.depth);
 
-        // the obligations
-        let sources = self.stream_sources();
+        // the obligations, for keys that differ and for equal keys
         let follows = |a: Source, c: Source, t: usize| match (a, c) {
             (Source::Constant(_), Source::Constant(_)) => true,
             (Source::Static(a), Source::Static(c)) | (Source::Value(a), Source::Value(c)) => {
@@ -723,26 +751,46 @@ impl BasicSnippet for PlonkChecks {
             }
             _ => false,
         };
-        let mut i = 0;
-        while i < sources.len() {
-            let run = (0..5)
-                .take_while(|&t| i + t < sources.len() && follows(sources[i], sources[i + t], t))
-                .count();
-            let code = match sources[i] {
-                Source::Constant(_) => (i..i + run)
-                    .rev()
-                    .map(|t| match sources[t] {
-                        Source::Constant(c) => format!("push {} ", c.value()),
-                        _ => unreachable!(),
+        let stream = |sources: Vec<Source>| {
+            let mut code_out = String::new();
+            let mut i = 0;
+            while i < sources.len() {
+                let run = (0..5)
+                    .take_while(|&t| {
+                        i + t < sources.len() && follows(sources[i], sources[i + t], t)
                     })
-                    .collect::<String>(),
-                Source::Static(a) => format!("push {} read_mem {run} pop 1", b.addr(a + run - 1)),
-                // `*values` is on top while the obligations are written
-                Source::Value(a) => format!("dup 0 addi {} read_mem {run} pop 1", a + run - 1),
-            };
-            b.emit(&format!("{code} write_pcs {run}"), 0);
-            i += run;
-        }
+                    .count();
+                let code = match sources[i] {
+                    Source::Constant(_) => (i..i + run)
+                        .rev()
+                        .map(|t| match sources[t] {
+                            Source::Constant(c) => format!("push {} ", c.value()),
+                            _ => unreachable!(),
+                        })
+                        .collect::<String>(),
+                    Source::Static(a) => {
+                        format!("push {} read_mem {run} pop 1", b.addr(a + run - 1))
+                    }
+                    // `*values` is on top while the obligations are written
+                    Source::Value(a) => format!("dup 0 addi {} read_mem {run} pop 1", a + run - 1),
+                };
+                code_out.push_str(&format!("{code} write_pcs {run}\n"));
+                i += run;
+            }
+            code_out
+        };
+        let stream_differ = stream(self.stream_sources(false));
+        let stream_equal_label = format!("{entrypoint}_stream_equal");
+        let stream_differ_label = format!("{entrypoint}_stream_differ");
+        let stream_equal = stream(self.stream_sources(true));
+        b.emit(
+            &format!(
+                "push {equal} read_mem 1 pop 1 push 1 swap 1
+                 skiz call {entrypoint}_stream_equal
+                 skiz call {entrypoint}_stream_differ"
+            ),
+            0,
+        );
 
         let code = b.code;
         triton_asm!(
@@ -750,6 +798,15 @@ impl BasicSnippet for PlonkChecks {
                 {code}
                 pop 1
                 return
+            {stream_equal_label}:
+                pop 1
+                {stream_equal}
+                push 0
+                return
+            {stream_differ_label}:
+                {stream_differ}
+                return
+            {copy_p}
             {roots}
             {regions_code}
         )
@@ -966,7 +1023,11 @@ mod tests {
         let l0 = zh / ((zeta - xfe!(1)) * bfe!(n));
         let ln = zh / ((zeta - omega.inverse()) * bfe!(n) * omega);
 
+        // pair code 0: equal keys, so copy 1 has the values of P of copy 0
         let mut values: Vec<XFieldElement> = (0..val::COUNT).map(|_| rng.random()).collect();
+        for k in 0..P_COPY_WIDTH {
+            values[val::q(1, k)] = values[val::q(0, k)];
+        }
         let vl = |t: usize| values[t];
         let gate = |j: usize| {
             let [a, b, c] = [0, 1, 2].map(|w| vl(val::wire(j, w)));
@@ -1018,7 +1079,7 @@ mod tests {
             .flat_map(|d| d.values().into_iter().rev())
             .collect::<Vec<_>>();
         let nd = NonDeterminism::new(tokens).with_ram(ram);
-        let obligations = snippet.obligations(root_w, root_z, root_p, zeta, &values);
+        let obligations = snippet.obligations(true, root_w, root_z, root_p, zeta, &values);
         Instance {
             snippet,
             nd,
@@ -1061,6 +1122,9 @@ mod tests {
         for t in 0..val::COUNT {
             if (val::Z_NEXT + 2..val::P).contains(&t) {
                 continue; // values of Z at ζω that no check reads
+            }
+            if (val::q(1, 0)..val::Q_IN).contains(&t) {
+                continue; // values of P of copy 1, which copy 0 overwrites
             }
             let mut nd = instance.nd.clone();
             let address = bfe!(VALUES + 3 * t as u64 + 1);

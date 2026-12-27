@@ -81,10 +81,11 @@ mod col {
     pub const OPENED: usize = 15;
     pub const WIDTH: usize = 16;
     pub const TAU: usize = 17;
-    /// `3·WIDTH`, the words of a row.
+    /// 3, the words of the value `U_q = Σ_l τ^l·u_{q,l}` of a row in the
+    /// array at `OPENED`.
     pub const STRIDE: usize = 20;
     /// For each point `x_i`, `6 + STRIDE` words: `-x_i`, `-κ·w_i·V_i`, and
-    /// the coefficients `κ·w_i·τ^l` of the row's entries, `l < WIDTH`.
+    /// `κ·w_i`, the coefficient of `U_q`.
     pub const TERMS: usize = 21;
     /// For each point, two words: the record of its group of equal points,
     /// and 1 if this point created the group.
@@ -340,7 +341,7 @@ impl BasicSnippet for ObligationRounds {
         let v_lc = var(1);
         let v_le = var(1);
         let v_ltau = var(3);
-        let v_lstride = var(1);
+        let v_lv = var(1);
 
         // grouped points
         let v_fast = var(1);
@@ -351,7 +352,6 @@ impl BasicSnippet for ObligationRounds {
         let v_grec = var(1);
         let v_c0 = var(1);
         let v_var = var(1);
-        let v_os = var(1);
         let v_gn = var(3);
         let v_term1 = var(1);
         let v_fastg = var(1);
@@ -387,10 +387,13 @@ impl BasicSnippet for ObligationRounds {
 
         // Authentication of the opened rows of a column, one loop per number
         // `C` of chunks of the leaf. The leaf words come from secret input;
-        // `x_absorb_horner3` hashes them and evaluates `H = Σ_l τ^l·u_l`,
-        // which overwrites the first three words of the row's slot.
-        // _ dlen *fi *end *row [root] → _ dlen *fi' *end *end [root]
+        // `x_absorb_horner3` hashes them and evaluates `U_q = Σ_l τ^l·u_{q,l}`,
+        // which goes to the array at OPENED, three words per query.
+        // _ dlen *fi *end *u [root] → _ dlen *fi' *end *end [root]
+        // The path of a tree of height h runs as r = h mod 4 single steps,
+        // then steps of four, if h ≥ 4; variant v = r + 4·[h ≥ 4].
         let divined_label = |c: usize| format!("{entrypoint}_leaf_c{c}");
+        let variant_label = |c: usize, v: usize| format!("{entrypoint}_leaf_c{c}_v{v}");
         let mut dispatch_divined = vec![];
         let mut leaf_loops = vec![];
         for c in 1..=MAX_LEAF_CHUNKS {
@@ -398,30 +401,48 @@ impl BasicSnippet for ObligationRounds {
             dispatch_divined.extend(triton_asm!(
                 {&ld(&v_t)} push {c} eq skiz call {divined_label(c)}
             ));
-            leaf_loops.extend(triton_asm!(
-                {divined_label(c)}:
-                    dup 5 dup 7 eq skiz return
-                    sponge_init
-                    {&ld(&v_ltau)}
-                    push 0 push 0 push 0
-                    divine 5 divine 5
-                    {&absorbs}
-                    pop 5 pop 5
-                    // _ dlen *fi *end *row [root] [τ] [H]
-                    dup 11 {&write_xfe}
-                    pop 3
-                    // the node index of the leaf
-                    dup 7 read_mem 1 addi {EXTENSION_DEGREE + 2} swap 9 pop 1
-                    dup 9 add
-                    push 1 swap 1
-                    sponge_squeeze
-                    pick 9 pick 9 pick 9 pick 9 pick 9 pop 5
-                    call {label("traverse")}
-                    pick 5 pop 1 pick 5 pop 1
-                    assert_vector error_id {Self::WRONG_ROOT}
-                    pick 5 {&ld(&v_lstride)} add place 5
-                    recurse
-            ));
+            leaf_loops.extend(triton_asm!({divined_label(c)}:));
+            for v in 0..8 {
+                leaf_loops.extend(triton_asm!(
+                    {&ld(&v_lv)} push {v} eq skiz call {variant_label(c, v)}
+                ));
+            }
+            leaf_loops.extend(triton_asm!(return));
+            for v in 0..8 {
+                let path = [
+                    vec![triton_asm!(merkle_step); v % 4].concat(),
+                    if v >= 4 {
+                        triton_asm!(call {label("traverse4")})
+                    } else {
+                        vec![]
+                    },
+                ]
+                .concat();
+                leaf_loops.extend(triton_asm!(
+                    {variant_label(c, v)}:
+                        dup 5 dup 7 eq skiz return
+                        sponge_init
+                        {&ld(&v_ltau)}
+                        push 0 push 0 push 0
+                        divine 5 divine 5
+                        {&absorbs}
+                        pop 5 pop 5
+                        // _ dlen *fi *end *u [root] [τ] [U]
+                        dup 11 {&write_xfe}
+                        pop 3
+                        // the node index of the leaf
+                        dup 7 read_mem 1 addi {EXTENSION_DEGREE + 2} swap 9 pop 1
+                        dup 9 add
+                        push 1 swap 1
+                        sponge_squeeze
+                        pick 9 pick 9 pick 9 pick 9 pick 9 pop 5
+                        {&path}
+                        pick 5 pop 1 pick 5 pop 1
+                        assert_vector error_id {Self::WRONG_ROOT}
+                        pick 5 addi {EXTENSION_DEGREE} place 5
+                        recurse
+                ));
+            }
         }
 
         // _ [acc] → _ [acc + Σ_g A_g[q]/(x - p_g)], for the query q at the
@@ -1077,8 +1098,7 @@ impl BasicSnippet for ObligationRounds {
             {label("prepare_loop")}:
                 {&ld(&v_c)} {&ld(&v_ncols)} eq skiz return
                 {&ld(&v_page)} {&ld(&v_c)} push {col::SIZE} mul add {&st(&v_col)}
-                {&col_field(col::WIDTH)} read_mem 1 pop 1 push 3 mul
-                {&col_field(col::STRIDE)} write_mem 1 pop 1
+                push {EXTENSION_DEGREE} {&col_field(col::STRIDE)} write_mem 1 pop 1
                 {&ld(&v_bump)} {&col_field(col::TERMS)} write_mem 1 pop 1
                 {&col_field(col::M)} read_mem 1 pop 1 {&st(&v_wm)}
                 {&col_field(col::STRIDE)} read_mem 1 pop 1 addi 6 {&st(&v_wl)}
@@ -1103,7 +1123,7 @@ impl BasicSnippet for ObligationRounds {
                 dup 2 dup 2 dup 2
                 {&ld(&v_wpairs)} {&read_xfe} xx_mul {&neg_xfe}
                 {&ld(&v_wout)} addi 3 {&write_xfe}
-                // κ·w_i, the coefficient of H
+                // κ·w_i, the coefficient of U
                 push 1 {&ld(&v_wout)} addi 6
                 call {label("prepare_coefficients")}
                 pop 5
@@ -1155,7 +1175,8 @@ impl BasicSnippet for ObligationRounds {
                 {&ld(&v_ovals)} read_mem 1 pop 1 {&ld(&v_numq)} {&ld(&v_owidth)} mul eq
                 assert error_id {wrong_number}
                 {&ld(&v_piter)} call {next_as_auth} pop 1
-                {&ld(&v_ovals)} addi 1 {&col_field(col::OPENED)} write_mem 1 pop 1
+                {&ld(&v_bump)} {&col_field(col::OPENED)} write_mem 1 pop 1
+                {&ld(&v_bump)} {&ld(&v_numq)} push {EXTENSION_DEGREE} mul add {&st(&v_bump)}
                 call {label("open_divined")}
                 {&ld(&v_fast)} skiz call {label("dot_column")}
                 {&ld(&v_c)} addi 1 {&st(&v_c)}
@@ -1168,12 +1189,13 @@ impl BasicSnippet for ObligationRounds {
                 assert error_id {unsupported}
                 {&st(&v_t)}
                 {&col_field(col::TAU)} {&read_xfe} {&st(&v_ltau)}
-                {&ld(&v_owidth)} push 3 mul {&st(&v_lstride)}
+                {&ld(&v_dlen)} log_2_floor push 4 swap 1 div_mod
+                swap 1 push 0 eq push 0 eq push 4 mul add {&st(&v_lv)}
                 // _ dlen *fi *end *row [root]
                 {&ld(&v_dlen)}
                 {&ld(&v_frev)} addi {EXTENSION_DEGREE + 1}
-                {&ld(&v_ovals)} addi 1 {&ld(&v_numq)} {&ld(&v_owidth)} push 3 mul mul add
-                {&ld(&v_ovals)} addi 1
+                {&col_field(col::OPENED)} read_mem 1 pop 1 {&ld(&v_numq)} push {EXTENSION_DEGREE} mul add
+                {&col_field(col::OPENED)} read_mem 1 pop 1
                 {&col_field(col::ROOT)} addi 4 read_mem 5 pop 1
                 {&dispatch_divined}
                 pop 5 pop 4
@@ -1286,6 +1308,10 @@ impl BasicSnippet for ObligationRounds {
 
             {label("traverse")}:
                 merkle_step
+                recurse_or_return
+
+            {label("traverse4")}:
+                merkle_step merkle_step merkle_step merkle_step
                 recurse_or_return
 
             // _ *row n → _ [digest], the leaf of the row of n = 3W words at
@@ -1461,9 +1487,9 @@ impl BasicSnippet for ObligationRounds {
         );
 
         // The dot products of the opened rows of a column, for the grouped
-        // points: for each point x_i of the column, A_g[q] += κ·w_i·H_q for
-        // every query q, where g is the group of x_i and H_q the value that
-        // the leaf loop left in the row's slot. The column that
+        // points: for each point x_i of the column, A_g[q] += κ·w_i·U_q for
+        // every query q, where g is the group of x_i and U_q the value that
+        // the leaf loop left in the array at OPENED. The column that
         // created the group starts from N_g instead of A_g[q].
         let dot_label = |first: bool| format!("{entrypoint}_dot_{}", first as u8);
         let mut dot_loops = vec![];
@@ -1485,8 +1511,7 @@ impl BasicSnippet for ObligationRounds {
                     // _ end c0 Aq row [acc] *c *u
                     dup 5 dup 4
                     xx_dot_step
-                    pop 2
-                    pick 3 {&ld(&v_os)} add place 3
+                    swap 5 pop 2
                     dup 4 write_mem 3
                     swap 2 pop 1
                     recurse
@@ -1494,7 +1519,6 @@ impl BasicSnippet for ObligationRounds {
         }
         let dots = triton_asm!(
             {label("dot_column")}:
-                {&col_field(col::STRIDE)} read_mem 1 pop 1 {&st(&v_os)}
                 {&col_field(col::STRIDE)} read_mem 1 pop 1 addi 6 {&st(&v_wl)}
                 {&col_field(col::M)} read_mem 1 pop 1 {&st(&v_wm)}
                 push 0 {&st(&v_wi)}
@@ -1513,10 +1537,10 @@ impl BasicSnippet for ObligationRounds {
                 {&st(&v_c0)}
                 {&ld(&v_new)} {&st(&v_var)}
                 // _ end c0 Aq row
-                {&ld(&v_ovals)} addi 1 {&ld(&v_numq)} {&ld(&v_os)} mul add
+                {&col_field(col::OPENED)} read_mem 1 pop 1 {&ld(&v_numq)} push {EXTENSION_DEGREE} mul add
                 {&ld(&v_c0)}
                 {&ld(&v_grec)} addi {group::ARRAY} read_mem 1 pop 1
-                {&ld(&v_ovals)} addi 1
+                {&col_field(col::OPENED)} read_mem 1 pop 1
                 {&dispatch_dots}
                 pop 4
                 {&ld(&v_wi)} addi 1 {&st(&v_wi)}

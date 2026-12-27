@@ -187,7 +187,11 @@ the label within copy j.
 q_{j,C}, σ_{j,a}, σ_{j,b}, σ_{j,c} of each copy, then q_in, which the copies
 share, interpolated over H, where q_in is 1 on the input rows and 0
 elsewhere. [`prover::fixed_root`] commits to it; P depends on the pair of
-keys. The 3k = 6 elements 7^{w+3j} lie in distinct cosets of H: 7
+keys. If the two keys are equal, the two copies have the same circuit, so
+their columns are equal, and P is the 9 columns of copy 0 and q_in alone.
+`PlonkChecks` then writes the values of copy 0 at ζ into the slots of copy 1
+before any check reads them, so the checks read the values of P either way.
+The 3k = 6 elements 7^{w+3j} lie in distinct cosets of H: 7
 generates 𝔽^×, so 7^e ∈ H only if (p − 1)/n divides e, and 0 < |e − e′| < 6
 for any two of them. So all 3kn labels are distinct.
 

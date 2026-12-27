@@ -34,6 +34,7 @@ use super::checks::COPIES;
 use super::checks::COSET_GENERATOR;
 use super::checks::P_COPY_WIDTH;
 use super::checks::P_WIDTH;
+use super::checks::P_WIDTH_EQUAL;
 use super::checks::PlonkChecks;
 use super::checks::val;
 use super::deferred::Shape;
@@ -514,19 +515,21 @@ impl PlonkProof {
 }
 
 /// The columns of the fixed tuple `P` of the circuits of the two copies:
-/// the selectors and labels of each copy, then `q_in`.
+/// the selectors and labels of each copy, then `q_in`; of copy 0 alone if
+/// the circuits are equal, as they are for equal keys.
 pub fn fixed_tuple(circuits: [&Circuit; COPIES]) -> Vec<Vec<BFieldElement>> {
     let columns = circuits.map(Circuit::fixed_columns);
     assert!(
         columns.iter().all(|c| c[5] == columns[0][5]),
         "the input rows differ"
     );
+    let copies = if columns[0] == columns[1] { 1 } else { COPIES };
     let mut tuple = vec![];
-    for c in &columns {
+    for c in &columns[..copies] {
         tuple.extend([0, 1, 2, 3, 4, 6, 7, 8].map(|k| c[k].clone()));
     }
     tuple.push(columns[0][5].clone());
-    debug_assert_eq!(P_WIDTH, tuple.len());
+    debug_assert!([P_WIDTH, P_WIDTH_EQUAL].contains(&tuple.len()));
     tuple
 }
 
@@ -611,10 +614,12 @@ pub fn prove(
     let omega = h.generator();
     let g = bfe!(COSET_GENERATOR);
     let fixed = fixed_tuple(circuits);
-    // the columns of `fixed`: selector `k` and label `w` of copy `j`, `q_in`
-    let sel = |j: usize, k: usize| P_COPY_WIDTH * j + k;
-    let lab = |j: usize, w: usize| P_COPY_WIDTH * j + 5 + w;
-    let q_in = COPIES * P_COPY_WIDTH;
+    // the columns of `fixed`: selector `k` and label `w` of copy `j`, `q_in`;
+    // copy 1 has those of copy 0 if `fixed` has one copy
+    let pj = |j: usize| if fixed.len() == P_WIDTH { j } else { 0 };
+    let sel = |j: usize, k: usize| P_COPY_WIDTH * pj(j) + k;
+    let lab = |j: usize, w: usize| P_COPY_WIDTH * pj(j) + 5 + w;
+    let q_in = fixed.len() - 1;
 
     // the polynomial with values `values` on H, plus a random multiple of
     // X^n - 1
@@ -784,11 +789,18 @@ pub fn prove(
             .map(|p| p.evaluate(x))
             .collect_vec()
     };
+    // the values of P in the layout of `val`, copy 1 repeating copy 0 if
+    // `P` has one copy
+    let p = evaluate(&p_witness, zeta);
+    let p = match p.len() {
+        P_WIDTH => p,
+        _ => [&p[..P_COPY_WIDTH], &p[..P_COPY_WIDTH], &p[P_COPY_WIDTH..]].concat(),
+    };
     let values = [
         evaluate(&w_witness, zeta),
         evaluate(&z_witness, zeta),
         evaluate(&z_witness, zeta_next),
-        evaluate(&p_witness, zeta),
+        p,
     ]
     .concat();
     debug_assert_eq!(val::COUNT, values.len());
