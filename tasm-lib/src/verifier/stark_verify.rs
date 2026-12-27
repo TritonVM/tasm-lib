@@ -22,6 +22,8 @@ use crate::array::horner_rows::{
 };
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
 use crate::hashing::algebraic_hasher::sample_scalars_static_length_dyn_malloc::SampleScalarsStaticLengthDynMalloc;
+use crate::library::StaticAllocation;
+use crate::memory::dyn_malloc::DynMalloc;
 use crate::prelude::*;
 use crate::verifier::challenges;
 use crate::verifier::claim::instantiate_fiat_shamir_with_claim::InstantiateFiatShamirWithClaim;
@@ -35,7 +37,12 @@ use crate::verifier::master_table::zerofiers_inverse::ZerofiersInverse;
 use crate::verifier::obligations::ObligationRounds;
 use crate::verifier::out_of_domain_points::OodPoint;
 use crate::verifier::out_of_domain_points::OutOfDomainPoints;
+use crate::verifier::plonk::air_inputs::AppendRegion;
 use crate::verifier::plonk::air_inputs::record;
+use crate::verifier::plonk::deferred;
+use crate::verifier::plonk::deferred::DEEP_ROW;
+use crate::verifier::plonk::deferred::NUM_SEGMENT_WEIGHTS;
+use crate::verifier::plonk::deferred::REVEALED;
 use crate::verifier::sample_outside_base_field::SampleScalarOutsideBaseField;
 use crate::verifier::stir;
 use crate::verifier::stir::DeriveStirFromStark;
@@ -43,6 +50,7 @@ use crate::verifier::stir::ProofHints;
 use crate::verifier::vm_proof_iter::dequeue_next_as::DequeueNextAs;
 use crate::verifier::vm_proof_iter::drop::Drop;
 use crate::verifier::vm_proof_iter::new::New;
+use itertools::Itertools;
 use triton_vm::table::master_table::merkle_leaf;
 
 /// The number of proof items in each full round of STIR.
@@ -455,7 +463,7 @@ impl BasicSnippet for StarkVerify {
         let domain_offset_field = stir_parameter(stir::param::DOMAIN_OFFSET);
         let domain_generator_field = stir_parameter(stir::param::DOMAIN_GENERATOR);
 
-        let fri_verify = library.import(stir::stir_verify_for(&self.stark));
+        let fri_verify = library.import(stir::stir_verify_for_mode(&self.stark, self.defer_air));
 
         let get_challenges = library.import(Box::new(
             challenges::new_generic_dyn_claim::NewGenericDynClaim::tvm_challenges(
@@ -595,8 +603,9 @@ impl BasicSnippet for StarkVerify {
         // `plonk::air_inputs::record` for the record they write.
         let air_record_alloc = self.defer_air.then(|| library.kmalloc(1));
         let load_air_record = |offset: usize| {
-            let alloc = air_record_alloc.unwrap();
-            triton_asm!(push {alloc.read_address()} read_mem 1 pop 1 addi {offset})
+            // without deferral, the code that reads it is built but dropped
+            let address = air_record_alloc.map_or(bfe!(0), |a| a.read_address());
+            triton_asm!(push {address} read_mem 1 pop 1 addi {offset})
         };
         let store_air_record = match air_record_alloc {
             Some(alloc) => triton_asm!(push {alloc.write_address()} write_mem 1 pop 1),
@@ -736,88 +745,119 @@ impl BasicSnippet for StarkVerify {
                 {&assert_top_two_xfes_eq}
             )
         };
-        // _ *beqd_ws -> _ *beqd_ws, with the first three weights copied
-        let record_binding = if self.defer_air {
-            triton_asm!(
-                push 0 dup 1 addi 8 read_mem 5 read_mem 4 pop 1
-                {&load_air_record(record::BINDING)}
-                write_mem 5 write_mem 5 pop 1
-            )
-        } else {
-            vec![]
-        };
-
-        // ponytail: prototype only. With DEEP_DEFER set, the main loop skips
-        // the DEEP quotients, the division by the obligation points and the
-        // comparison with the revealed value, which a PLONK circuit would do.
-        // It only batches the opened rows, which doubles as reading them, and
-        // stores the value in a buffer; after the loop, `x_horner3` absorbs
-        // the buffer and the quotient-segment rows, as V₂ would pass them to
-        // the circuit. Accepts any proof; for row counts only.
-        let deep_defer = std::env::var("DEEP_DEFER").is_ok();
-        let deep_buffer = library.kmalloc(3 * 1024);
+        // The verifier that defers the AIR also defers the DEEP check of each
+        // query, the term of the obligations and the arithmetic of the STIR
+        // leaves to the PLONK circuit, see `plonk::deferred`. Its main loop
+        // writes the batched opened rows and the point of each query to a
+        // buffer, and the verifier lists the inputs of these checks as
+        // regions of the record.
+        let defer = self.defer_air;
+        let dyn_malloc = library.import(Box::new(DynMalloc));
+        let deep_buffer = library.kmalloc(1);
         let deep_cursor = library.kmalloc(1);
-        let deep_stop = library.kmalloc(1);
-        let absorb_region_label = format!("{entrypoint}_deep_absorb_region");
-        let xh_loop_label = format!("{entrypoint}_deep_xh_loop");
-        let deep_absorb = triton_asm!(
-            // _ *start len → _
-            {absorb_region_label}:
-                dup 0 addi 26 push 27 swap 1 div_mod pop 1
-                push -27 mul
-                place 2 add addi -1
-                dup 0 pick 2 add push {deep_stop.write_address()} write_mem 1 pop 1
-                push 0 push 0 push 0
-                push 3 push 5 push 7 push 9 push 11 push 13 push 15 push 17 push 19
-                push 0 push 0 push 0
-                pick 15
-                call {xh_loop_label}
-                pop 5 pop 5 pop 5 pop 1
-                return
+        let num_queries_alloc = library.kmalloc(1);
+        let revealed_alloc = library.kmalloc(1);
+        // Without deferral, the code that calls it is built but dropped.
+        let append_region = if defer {
+            library.import(Box::new(AppendRegion))
+        } else {
+            "unused_append_region".to_string()
+        };
+        let obligation_term_scalars = obligations.term_scalars_label();
+        let obligation_term_regions = obligations.term_regions_label();
+        let record = |offset: usize| load_air_record(offset);
+        let scalar_address = |i: usize| record(record::SCALARS + 3 * i);
+        let if_defer = |code: Vec<LabelledInstruction>| if defer { code } else { vec![] };
+        let qrow = NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE;
 
-            {xh_loop_label}:
-                dup 0 push {deep_stop.read_address()} read_mem 1 pop 1 eq skiz return
-                x_horner3 x_horner3 x_horner3
-                recurse
-        );
+        // _ *clm *p_iter log_2_padded_height *fri
+        let defer_key = if_defer(triton_asm!(
+            dup 1 push 16 mul {&record(record::KEY)} write_mem 1 pop 1
+            push 0 {&record(record::NUM_REGIONS)} write_mem 1 pop 1
+        ));
+        // _ … *fri (6 words) *b_mr: the term's scalars and the region of the
+        // scalars, which comes first
+        let defer_before_stir = if_defer(triton_asm!(
+            {&record(0)} call {obligation_term_scalars}
+            {&record(record::SCALARS)}
+            dup 8 addi {stir::param::NUM_ROUNDS} read_mem 1 pop 1
+            push 4 mul addi {deferred::scalar::FIXED + 1}
+            dup 0 push 1 {&record(0)} call {append_region}
+        ));
+        let stir_record_argument = if_defer(record(0));
+        let store_revealed = if_defer(triton_asm!(
+            dup 0 push {revealed_alloc.write_address()} write_mem 1 pop 1
+        ));
+        let store_num_queries = if_defer(triton_asm!(
+            dup 0 push {num_queries_alloc.write_address()} write_mem 1 pop 1
+        ));
+        let load = |alloc: StaticAllocation| triton_asm!(push {alloc.read_address()} read_mem {alloc.num_words()} pop 1);
+        let before_main_loop = if_defer(triton_asm!(
+            call {dyn_malloc}
+            dup 0 push {deep_buffer.write_address()} write_mem 1 pop 1
+            {&load(num_queries_alloc)} addi -1 push {DEEP_ROW} mul add
+            push {deep_cursor.write_address()} write_mem 1 pop 1
+        ));
         let deferred_main_loop_body = triton_asm!(
             // _ fri_gen domain_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_idx *beqd_ws *oodpnts
+            pick 2 read_mem 1 place 3
+            dup 9 pow dup 8 mul push -1 mul
+            // _ … *beqd_ws *oodpnts x
             // the batched value of both rows, which the row verification
             // left in the first words of the auxiliary row's slot
-            pick 5 addi 2 read_mem 3
+            pick 6 addi 2 read_mem 3
             addi {1 - (EXTENSION_DEGREE * MasterAuxTable::NUM_COLUMNS) as i64}
-            place 8
-            push {deep_cursor.read_address()} read_mem 1 pop 1
-            write_mem 3
+            place 9
+            // _ … *beqd_ws *oodpnts x [batched]
+            {&load(deep_cursor)}
+            write_mem 4
+            addi {-2 * DEEP_ROW as i64}
             push {deep_cursor.write_address()} write_mem 1 pop 1
             pick 4 addi {-bfe!(MasterMainTable::NUM_COLUMNS)} place 4
-            pick 3 addi {-bfe!(NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE)} place 3
-            pick 2 addi {-bfe!(1 + EXTENSION_DEGREE)} place 2
+            pick 3 addi {-bfe!(qrow)} place 3
+            pick 2 addi {-bfe!(EXTENSION_DEGREE)} place 2
         );
         // _ fri_gen domain_offset *etrow_end *etrow_end *btrows_elem *qseg_elem *fri_revealed_elem *beqd_ws *oodpnts
-        let after_main_loop = if deep_defer {
-            let qrow = NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE;
-            triton_asm!(
-                // the quotient-segment rows, 12 words per query
-                dup 3 addi {qrow}
-                push {deep_cursor.read_address()} read_mem 1 pop 1
-                push {-deep_buffer.write_address()} add
-                push {NUM_RANDOMIZED_QUOTIENT_SEGMENTS} mul
-                call {absorb_region_label}
-                // the batched opened rows, 3 words per query
-                push {deep_buffer.write_address()}
-                push {deep_cursor.read_address()} read_mem 1 pop 1
-                push {-deep_buffer.write_address()} add
-                call {absorb_region_label}
-            )
-        } else {
-            vec![]
+        let copy_xfe = |source: Vec<LabelledInstruction>, i: usize| triton_asm!({&source} {&scalar_address(i)} write_mem 3 pop 1);
+        let copy_words = |words: usize, i: usize| {
+            // _ *first_word → _
+            let reads = (0..words)
+                .collect_vec()
+                .chunks(5)
+                .map(|c| format!("read_mem {}", c.len()))
+                .join(" ");
+            let writes = reads.replace("read", "write");
+            let reads = triton_asm!({ reads });
+            let writes = triton_asm!({ writes });
+            triton_asm!(addi {words - 1} {&reads} pop 1 {&scalar_address(i)} {&writes} pop 1)
         };
-        let before_main_loop = if deep_defer {
-            triton_asm!(push {deep_buffer.write_address()} push {deep_cursor.write_address()} write_mem 1 pop 1)
-        } else {
-            vec![]
-        };
+        let read_alloc = |alloc: StaticAllocation| triton_asm!(push {alloc.read_address()} read_mem {alloc.num_words()} pop 1);
+        let after_main_loop = if_defer(triton_asm!(
+            {&load(deep_buffer)}
+            {&load(num_queries_alloc)} push {DEEP_ROW} mul
+            dup 0 push 0 {&record(0)} call {append_region}
+            dup 3 addi {qrow}
+            {&load(num_queries_alloc)} push {NUM_RANDOMIZED_QUOTIENT_SEGMENTS} mul
+            dup 0 push 1 {&record(0)} call {append_region}
+            {&load(revealed_alloc)} addi 1
+            {&load(num_queries_alloc)} push {REVEALED} mul
+            dup 0 push 0 {&record(0)} call {append_region}
+            {&record(0)} call {obligation_term_regions}
+
+            {&copy_xfe(triton_asm!(dup 0 {&OutOfDomainPoints::read_ood_point(OodPoint::CurrentRow)}), deferred::scalar::XI)}
+            {&copy_xfe(triton_asm!(dup 0 {&OutOfDomainPoints::read_ood_point(OodPoint::NextRow)}), deferred::scalar::XI_NEXT)}
+            {&copy_xfe(triton_asm!(dup 0 {&OutOfDomainPoints::read_ood_point(OodPoint::CurrentRowPowNumSegments)}), deferred::scalar::P)}
+            {&copy_xfe(triton_asm!(dup 0 {&OutOfDomainPoints::read_ood_point(OodPoint::CurrentRowTimesZetaPowNumSegments)}), deferred::scalar::R)}
+            {&copy_xfe(read_alloc(ood_curr_row_main_and_aux_value_pointer_alloc), deferred::scalar::B_CURR)}
+            {&copy_xfe(read_alloc(ood_next_row_main_and_aux_value_pointer_alloc), deferred::scalar::B_NEXT)}
+            {&copy_xfe(read_alloc(ood_curr_row_quotient_segment_value_for_p_pointer_alloc), deferred::scalar::Q_P)}
+            {&copy_xfe(read_alloc(ood_curr_row_quotient_segment_value_for_r_pointer_alloc), deferred::scalar::Q_R)}
+            {&copy_xfe(triton_asm!(dup 1 {&deep_codeword_weights_read_address(1)} read_mem 3 pop 1), deferred::scalar::W_NEXT)}
+            dup 1 {&quotient_segment_codeword_weights_from_be_weights}
+            {&copy_words(3 * NUM_SEGMENT_WEIGHTS, deferred::scalar::W_P)}
+            dup 1 {&quotient_segment_codeword_weights_from_be_weights} addi {R_WEIGHTS_OFFSET}
+            {&copy_words(3 * NUM_SEGMENT_WEIGHTS, deferred::scalar::W_R)}
+        ));
 
         let main_loop_label = format!("{entrypoint}_main_loop");
         let main_loop_body = triton_asm!(
@@ -1027,12 +1067,11 @@ impl BasicSnippet for StarkVerify {
                 {&main_loop_body}
                 recurse_or_return
         );
-        let main_loop = if deep_defer {
+        let main_loop = if defer {
             triton_asm!(
                 {main_loop_label}:
                     {&deferred_main_loop_body}
                     recurse_or_return
-                {&deep_absorb}
             )
         } else {
             main_loop
@@ -1093,6 +1132,7 @@ impl BasicSnippet for StarkVerify {
                 call {derive_stir_parameters}
                 hint fri = stack[0]
                 // _ *clm *p_iter log_2_padded_height *fri
+                {&defer_key}
 
                 /* Replace `padded_height` with the trace domain length, which
                    all later consumers of that stack slot (trace domain
@@ -1257,7 +1297,6 @@ impl BasicSnippet for StarkVerify {
 
                 /* Fiat-shamir 2 */
                 call {sample_beqd_weights}
-                {&record_binding}
                 {&beqd_powers}
                 hint beqd_weights = stack[0]
                 // _ *b_mr *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *beqd_ws
@@ -1275,11 +1314,14 @@ impl BasicSnippet for StarkVerify {
 
                 /* FRI */
                 // We need the `fri` data structure for field values later, so we preserve its pointer on the stack
+                {&defer_before_stir}
                 dup 9
                 dup 8
                 push {proof_hints_alloc.read_address()} read_mem 1 pop 1
+                {&stir_record_argument}
                 call {fri_verify}
                 hint fri_revealed = stack[0]
+                {&store_revealed}
                 // _ *beqd_ws *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *b_mr *fri_revealed
 
 
@@ -1294,6 +1336,7 @@ impl BasicSnippet for StarkVerify {
                 read_mem 1
                 pop 1
                 // _ *beqd_ws *p_iter *oodpnts *fri *e_mr *odd_brow_nxt *quot_mr *ood_erow_nxt *ood_brow_curr *ood_erow_curr *b_mr *fri_revealed *btrows num_colli
+                {&store_num_queries}
 
                 dup 10
                 {&domain_length_field}
@@ -1981,15 +2024,15 @@ pub mod tests {
 
     /// Run the verifier that defers the AIR on `proof`, with the record at
     /// `record`, and return the inputs of the AIR relation that it leaves in
-    /// memory, in the order of `AirInputs::inputs`, and the binding words.
+    /// memory, in the order of `AirInputs::inputs`, and the memory.
     fn run_deferring_verifier(
         stark: Stark,
         claim: &Claim,
         proof: &Proof,
-    ) -> Result<(Vec<XFieldElement>, Vec<BFieldElement>), RustShadowError> {
+    ) -> Result<(Vec<XFieldElement>, HashMap<BFieldElement, BFieldElement>), RustShadowError> {
         use crate::verifier::plonk::air_inputs::*;
 
-        let record = bfe!(1_u64 << 40);
+        let record = bfe!(DEFERRING_RECORD);
         let snippet = StarkVerify::new_with_static_layout(stark).deferring_air();
         let mut non_determinism = NonDeterminism::default();
         snippet.update_nondeterminism(&mut non_determinism, proof, claim);
@@ -2029,10 +2072,84 @@ pub mod tests {
             xfes(record + bfe!(record::TAIL as u64), NUM_TAIL),
         ]
         .concat();
-        let binding = (0..10)
-            .map(|i| word(record + bfe!((record::BINDING + i) as u64)))
-            .collect();
-        Ok((inputs, binding))
+        Ok((inputs, vm_state.ram))
+    }
+
+    /// The address of the record of [`run_deferring_verifier`].
+    const DEFERRING_RECORD: u64 = 1 << 40;
+
+    #[macro_rules_attr::apply(test)]
+    fn deferred_checks_hold_in_the_circuit() {
+        use crate::verifier::plonk::deferred::Shape;
+        use crate::verifier::plonk::deferred::read_cells;
+        use crate::verifier::plonk::prover::Circuit;
+
+        let stark = Stark::default();
+        let program = triton_program!(read_io 1 push 2 mul write_io 1 halt);
+        let input = PublicInput::new(bfe_vec![21]);
+        let (_, claim, proof) =
+            triton_vm::prove_program(program, input, NonDeterminism::default()).unwrap();
+        let with_terms = (0..3).map(|c| proof_with_direct_obligations(stark, c));
+        for (claim, proof) in [(claim, proof)].into_iter().chain(with_terms) {
+            let (air, ram) = run_deferring_verifier(stark, &claim, &proof).unwrap();
+            let word = |a: BFieldElement| ram.get(&a).copied().unwrap_or_default();
+            let (key, cells) = read_cells(&stark, word, bfe!(DEFERRING_RECORD));
+            let shape = Shape::new(&stark, key);
+            let inputs = [air, vec![xfe!(0)], cells].concat();
+            let circuit = Circuit::with_shape(16, inputs.len().div_ceil(3), &shape);
+            assert_eq!(Vec::<usize>::new(), circuit.failing_gates(&inputs));
+
+            // Every scalar is checked but γ, at which the honest cells satisfy
+            // the identities of STIR for every value, and the slots of the
+            // term that the shape does not use. The verifier writes them all.
+            use crate::verifier::plonk::deferred::scalar;
+            let base = crate::verifier::plonk::air_inputs::NUM_CIRCUIT_INPUTS;
+            let changed_fails = |cell: usize| {
+                let mut wrong = inputs.clone();
+                wrong[cell] += bfe!(1);
+                !circuit.failing_gates(&wrong).is_empty()
+            };
+            let free_scalars = (0..shape.num_scalars())
+                .filter(|&i| !changed_fails(base + i))
+                .collect_vec();
+            let (groups, psi_used) = match key.term {
+                None => (0, false),
+                Some(term) => (term.groups, term.e > 1),
+            };
+            let expected = [scalar::GAMMA]
+                .into_iter()
+                .chain((!psi_used).then_some(scalar::PSI_TERM))
+                .chain((groups..scalar::MAX_GROUPS).map(|g| scalar::MINUS_POINTS + g))
+                .collect_vec();
+            assert_eq!(expected, free_scalars);
+
+            // so is the first cell of every other region, after the header of
+            // the leaves
+            let mut start = base;
+            for (i, (kind, num_cells)) in shape.regions().into_iter().enumerate() {
+                let header = match (i, kind) {
+                    (0, _) => None,
+                    (_, crate::verifier::plonk::deferred::Kind::Word)
+                        if num_cells % (2 + 3 * shape.k) == 0 =>
+                    {
+                        Some(crate::verifier::plonk::deferred::LEAF_HEADER)
+                    }
+                    _ => Some(0),
+                };
+                if let Some(h) = header {
+                    assert!(changed_fails(start + h), "region {i}");
+                }
+                start += num_cells;
+            }
+
+            // a changed cell of a leaf fails some gate
+            let mut wrong = inputs.clone();
+            let leaf_cell = crate::verifier::plonk::air_inputs::NUM_CIRCUIT_INPUTS
+                + shape.num_scalars()
+                + crate::verifier::plonk::deferred::LEAF_HEADER;
+            wrong[leaf_cell] += bfe!(1);
+            assert!(!circuit.failing_gates(&wrong).is_empty());
+        }
     }
 
     /// The AIR relation for the input of `AirInputs`, evaluated with the Rust
@@ -2087,14 +2204,20 @@ pub mod tests {
         let input = PublicInput::new(bfe_vec![21]);
         let (_, claim, proof) =
             triton_vm::prove_program(program, input, NonDeterminism::default()).unwrap();
-        let (with_obligations_claim, with_obligations_proof) = proof_with_obligations(stark);
+        let (with_obligations_claim, with_obligations_proof) =
+            proof_with_direct_obligations(stark, 1);
+
+        // the term of these obligations has no form that the circuit checks
+        let (slow_claim, slow_proof) = proof_with_obligations(stark);
+        assert!(run_deferring_verifier(stark, &slow_claim, &slow_proof).is_err());
+
         for (claim, proof) in [
             (claim, proof),
             (with_obligations_claim, with_obligations_proof),
         ] {
             let expected = AirInputs::of(&stark, &claim, &proof).unwrap();
             assert_eq!(xfe!(0), air_relation_residue(&expected));
-            let (inputs, binding) = run_deferring_verifier(stark, &claim, &proof).unwrap();
+            let (inputs, _) = run_deferring_verifier(stark, &claim, &proof).unwrap();
             let mismatches = expected
                 .inputs()
                 .iter()
@@ -2108,7 +2231,6 @@ pub mod tests {
                 "mismatches at {:?}",
                 &mismatches[..mismatches.len().min(20)]
             );
-            assert_eq!(expected.binding_words().to_vec(), binding);
         }
     }
 
@@ -2217,9 +2339,9 @@ pub mod tests {
         direct_obligations_of_every_row_length(2);
     }
 
-    /// The degree bound of each obligation is d + m - `correction_terms`.
-    fn direct_obligations_of_every_row_length(correction_terms: usize) {
-        let stark = Stark::default();
+    /// A proof of 11 direct obligations of widths 1 to 11, see
+    /// [`direct_obligations_of_every_row_length_modulo_the_rate`].
+    fn proof_with_direct_obligations(stark: Stark, correction_terms: usize) -> (Claim, Proof) {
         let mut rng = StdRng::seed_from_u64(0x0b2);
         let widths = 1..=11_u32;
         let (zeta, eta) = (rng.random::<XFieldElement>(), rng.random());
@@ -2279,9 +2401,15 @@ pub mod tests {
         let input = PublicInput::new(Obligation::stream(&obligations));
         let non_determinism = NonDeterminism::default().with_obligations(witnesses);
         let (_, claim, proof) = triton_vm::prove_program(program, input, non_determinism).unwrap();
+        (claim, proof)
+    }
+
+    /// The degree bound of each obligation is d + m - `correction_terms`.
+    fn direct_obligations_of_every_row_length(correction_terms: usize) {
+        let stark = Stark::default();
+        let (claim, proof) = proof_with_direct_obligations(stark, correction_terms);
         stark.verify(&claim, &proof).unwrap();
         run_tasm_verifier(stark, &claim, &claim, &proof).unwrap();
-
         let mut proof_stream = ProofStream::try_from(&proof).unwrap();
         let item = proof_stream
             .items

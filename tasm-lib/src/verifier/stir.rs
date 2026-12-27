@@ -35,6 +35,9 @@ use crate::arithmetic::xfe::mod_pow_u32::XfeModPowU32;
 use crate::library::StaticAllocation;
 use crate::memory::dyn_malloc::DynMalloc;
 use crate::prelude::*;
+use crate::verifier::plonk::air_inputs::AppendRegion;
+use crate::verifier::plonk::air_inputs::record;
+use crate::verifier::plonk::deferred::scalar;
 use crate::verifier::sample_outside_base_field::SamplePointsOutsideBaseField;
 use crate::verifier::sample_outside_base_field::SampleScalarOutsideBaseField;
 use crate::verifier::vm_proof_iter::dequeue_next_as::DequeueNextAs;
@@ -527,7 +530,14 @@ impl BasicSnippet for DeriveStirFromStark {
 /// 4; [`stir_verify_for`] picks the one of a [`Stark`]. The parameters in
 /// memory must be those of a STIR instance with the same folding factor.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct StirVerify<const FOLDING_FACTOR: usize>;
+pub struct StirVerify<const FOLDING_FACTOR: usize> {
+    /// Whether the snippet defers the arithmetic after γ to the PLONK
+    /// circuit, see [`deferred`](super::plonk::deferred): instead of the
+    /// checks, it writes their inputs as regions of the record whose address
+    /// is a fourth argument, and the binding words of the record. Every
+    /// other check is the same.
+    pub defer: bool,
+}
 
 /// The [`StirVerify`] for the folding factor of `stark`.
 ///
@@ -536,6 +546,16 @@ pub struct StirVerify<const FOLDING_FACTOR: usize>;
 /// Panics if `stark` does not always use STIR, or if its folding factor is not
 /// one of 4, 8, 16, 32.
 pub fn stir_verify_for(stark: &Stark) -> Box<dyn BasicSnippet> {
+    stir_verify_for_mode(stark, false)
+}
+
+/// The [`StirVerify`] for the folding factor of `stark`, deferring if
+/// `defer`.
+///
+/// # Panics
+///
+/// As [`stir_verify_for`].
+pub fn stir_verify_for_mode(stark: &Stark, defer: bool) -> Box<dyn BasicSnippet> {
     // Without a choice, `Stark::ldt` uses STIR.
     assert!(
         matches!(stark.ldt_choice, None | Some(LdtChoice::Stir)),
@@ -546,10 +566,10 @@ pub fn stir_verify_for(stark: &Stark) -> Box<dyn BasicSnippet> {
         .find_map(|h| stark.stir(1 << h).ok())
         .expect("the STARK has STIR parameters for some padded height");
     match stir.folding_factor() {
-        4 => Box::new(StirVerify::<4>),
-        8 => Box::new(StirVerify::<8>),
-        16 => Box::new(StirVerify::<16>),
-        32 => Box::new(StirVerify::<32>),
+        4 => Box::new(StirVerify::<4> { defer }),
+        8 => Box::new(StirVerify::<8> { defer }),
+        16 => Box::new(StirVerify::<16> { defer }),
+        32 => Box::new(StirVerify::<32> { defer }),
         k => panic!("the tasm verifier does not support folding factor {k}"),
     }
 }
@@ -603,6 +623,12 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
             (DataType::VoidPointer, "*stir_parameters".to_owned()),
             (DataType::VoidPointer, "*proof_hints".to_owned()),
         ]
+        .into_iter()
+        .chain(
+            self.defer
+                .then(|| (DataType::VoidPointer, "*record".to_owned())),
+        )
+        .collect()
     }
 
     fn return_values(&self) -> Vec<(DataType, String)> {
@@ -614,7 +640,8 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
     }
 
     fn entrypoint(&self) -> String {
-        format!("tasmlib_verifier_stir_verify_k{FOLDING_FACTOR}")
+        let defer = if self.defer { "_deferring" } else { "" };
+        format!("tasmlib_verifier_stir_verify_k{FOLDING_FACTOR}{defer}")
     }
 
     fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
@@ -705,7 +732,10 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let v_pm = alloc(3);
         let v_w = alloc(3);
         let v_sw = alloc(3);
-        let v_stop = alloc(1);
+        // deferring: the record, and the exponent of the leaf records' third
+        // word, n + 1 of the previous round, 0 in the first call
+        let v_record = alloc(1);
+        let v_xexp = alloc(1);
 
         let ld = |a: &StaticAllocation| triton_asm!(push {a.read_address()} read_mem {a.num_words()} pop 1);
         let st = |a: &StaticAllocation| triton_asm!(push {a.write_address()} write_mem {a.num_words()} pop 1);
@@ -778,14 +808,23 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
         let close_round = label("close_round");
         let ood_loop = label("ood_loop");
         let finish_deferred = label("finish_deferred");
-        let absorb_calls = label("absorb_calls");
-        let absorb_region = label("absorb_region");
-        let xh_loop = label("xh_loop");
-        let finish_call = if std::env::var("STIR_DEFER").is_ok() {
+        let defer_calls = label("defer_calls");
+        let defer_round_t = label("defer_round_t");
+        let defer_q = label("defer_q");
+        let defer_rounds = label("defer_rounds");
+        // Without deferral, the code that calls it is built but dropped.
+        let append_region = if self.defer {
+            library.import(Box::new(AppendRegion))
+        } else {
+            "unused_append_region".to_string()
+        };
+        let finish_call = if self.defer {
             triton_asm!(call { finish_deferred })
         } else {
             triton_asm!(call { finish })
         };
+
+        let store_record = if self.defer { st(&v_record) } else { vec![] };
 
         let read_param =
             |offset: usize| triton_asm!({&ld(&v_params)} addi {offset} read_mem 1 pop 1);
@@ -905,6 +944,24 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 dup {r} addi 2 write_mem 3 pop 1
             )
         };
+        // _ count u *leaf x -> _ count u: the record of the leaf, x and x^k,
+        // or, deferring, as `deferred::LEAF_RECORD` says
+        let leaf_record = if self.defer {
+            triton_asm!(
+                push 0 push 1
+                {&ld(&v_xexp)} dup 3 push {omega.inverse()} mul pow
+                dup 3 {&pow_k}
+                pick 4
+                {&ld(&v_ybase)} dup 7 push {RECORD} mul add
+                write_mem 5 pop 2
+            )
+        } else {
+            triton_asm!(
+                dup 0 {&pow_k} pick 1
+                {&ld(&v_ybase)} dup 4 push {RECORD} mul add
+                write_mem 2 pop 2
+            )
+        };
         // _ count u
         let unique_loop_code = triton_asm!(
             {unique_loop}:
@@ -917,10 +974,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 // root of the query: x = offset · generator^f
                 {&ld(&v_upos)} dup 2 add read_mem 1 pop 1
                 {&ld(&v_dom_gen)} pow {&ld(&v_dom_off)} mul
-                // the record: x, x^k
-                dup 0 {&pow_k} pick 1
-                {&ld(&v_ybase)} dup 4 push {RECORD} mul add
-                write_mem 2 pop 2
+                {&leaf_record}
                 addi 1
                 recurse
         );
@@ -982,10 +1036,16 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 return
             )
         };
+        let set_xexp = if self.defer {
+            triton_asm!({&ld(&v_n)} addi 1 {&ld(&v_has_pre)} mul {&st(&v_xexp)})
+        } else {
+            vec![]
+        };
         let part_0 = triton_asm!(
             // BEFORE: _ *vm_proof_iter *stir_parameters *proof_hints
             // AFTER:  _ *revealed_indices_and_values
             {ep}:
+                {&store_record}
                 {&st(&v_map)}
                 {&st(&v_params)}
                 {&st(&v_iter)}
@@ -1137,6 +1197,7 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 {&ld(&v_count)} {&st(&v_prev_count)}
 
                 // the record of every distinct leaf
+                {&set_xexp}
                 {&ld(&v_count)} push 0
                 call {unique_loop}
                 pop 2
@@ -1552,53 +1613,102 @@ impl<const FOLDING_FACTOR: usize> BasicSnippet for StirVerify<FOLDING_FACTOR> {
                 recurse_or_return
         );
 
-        // ponytail: prototype only. Instead of the arithmetic on the leaves,
-        // absorb what a PLONK circuit would take as inputs: per call, the
-        // words of the distinct leaves and of their records, with
-        // `x_horner3`. Accepts any proof; for row counts only.
+        // Deferring: instead of the checks of `finish`, write their inputs to
+        // the record, as `deferred::Shape::regions` lists them.
+        let rec = |offset: usize| triton_asm!({&ld(&v_record)} addi {offset});
+        let scalar_address = |i: usize| rec(record::SCALARS + 3 * i);
         let part_7 = triton_asm!(
             {finish_deferred}:
-                {&ld(&v_k)} push 0
-                call {absorb_calls}
-                pop 2
+                // the hints and γ, as in `finish`
+                {&ld(&v_cursor)} {&ld(&v_stream)} push -1 mul add
+                addi 9 push 10 swap 1 div_mod pop 1 push 10 mul
+                {&ld(&v_stream)} add
+                push 0 push 0 push 0 push 0 {&ld(&v_stream)}
+                call {absorb_loop}
+                pop 5 pop 1
+                call {sample_gamma}
+
+                // the binding words: all items of the transcript, the hints
+                // and γ come before them
+                sponge_squeeze
+                {&rec(record::BINDING)} write_mem 5 write_mem 5 pop 1
+
+                push 0 push 1 push 0 {&scalar_address(scalar::E)} write_mem 3 pop 1
+                {&ld(&v_gamma)} {&scalar_address(scalar::GAMMA)} write_mem 3 pop 1
+
+                {&ld(&v_k)} push 0 call {defer_calls} pop 2
+                {&ld(&v_rho)} push 0 call {defer_rounds} pop 2
+
+                // the final polynomial and H
+                {&ld(&v_poly)} addi 1 {&ld(&v_poly)} read_mem 1 pop 1
+                {&read_param(param::FINAL_DEGREE)} addi 1
+                push 1 {&ld(&v_record)} call {append_region}
+                {&ld(&v_hf)} {&ld(&v_poly)} read_mem 1 pop 1
+                {&read_param(param::FINAL_DEGREE)} addi 1
+                push 1 {&ld(&v_record)} call {append_region}
                 return
 
-            // _ calls κ
-            {absorb_calls}:
+            // _ calls c: the leaves, their records and their quotient values,
+            // and α
+            {defer_calls}:
                 dup 1 dup 1 eq skiz return
                 {&region(Self::R_CALLS)} dup 1 push 16 mul add {&st(&v_call)}
+                {&read_param(param::FINAL_NUM_QUERIES)} {&st(&v_t)}
+                {&ld(&v_rho)} dup 1 lt skiz call {defer_round_t}
                 {&field_of(&v_call, 2)} addi -2
                 {&field_of(&v_call, 0)} push {leaf_stride} mul
-                call {absorb_region}
+                {&ld(&v_t)} push {leaf_stride} mul
+                push 0 {&ld(&v_record)} call {append_region}
                 {&field_of(&v_call, 1)}
                 {&field_of(&v_call, 0)} push {RECORD} mul
-                call {absorb_region}
+                {&ld(&v_t)} push {RECORD} mul
+                push 0 {&ld(&v_record)} call {append_region}
+                dup 0 push 0 eq push 0 eq skiz call {defer_q}
+                {&ld(&v_call)} addi 7 read_mem 3 pop 1
+                dup 3 push 3 mul {&scalar_address(scalar::FIXED)} add write_mem 3 pop 1
                 addi 1
                 recurse
 
-            // _ *start len -> _
-            {absorb_region}:
-                dup 0 addi 26 push 27 swap 1 div_mod pop 1
-                // _ *start len n
-                push -27 mul
-                place 2 add addi -1
-                // _ -27n *a
-                dup 0 pick 2 add {&st(&v_stop)}
-                push 0 push 0 push 0
-                {&ld(&v_alpha)} {&ld(&v_alpha)} {&ld(&v_alpha)}
-                push 0 push 0 push 0
-                pick 15
-                call {xh_loop}
-                pop 5 pop 5 pop 5 pop 1
+            // _ calls c, for a full round c: its t
+            {defer_round_t}:
+                dup 0 push 2 mul {&ld(&v_params)} add addi {param::ROUNDS}
+                read_mem 1 pop 1 {&st(&v_t)}
                 return
 
-            // _ [scratch of x_horner3] [z3] [z2] [z1] [acc] *a
-            {xh_loop}:
-                dup 0 {&ld(&v_stop)} eq skiz return
-                x_horner3 x_horner3 x_horner3
+            {defer_q}:
+                {&field_of(&v_call, 3)}
+                {&field_of(&v_call, 0)} push {FOLDING_FACTOR} mul
+                {&ld(&v_t)} push {FOLDING_FACTOR} mul
+                push 1 {&ld(&v_record)} call {append_region}
+                return
+
+            // _ rounds ρ: A, M, the out-of-domain points and answers, and ψ,
+            // ψ^(n+1) and ω^-(n+1)
+            {defer_rounds}:
+                dup 1 dup 1 eq skiz return
+                {&region(Self::R_ROUNDS)} dup 1 push 8 mul add {&st(&v_rec)}
+                dup 0 push 2 mul {&ld(&v_params)} add addi {param::ROUNDS + 1}
+                read_mem 2 pop 1 add {&st(&v_t)}
+                {&field_of(&v_rec, 3)} {&field_of(&v_rec, 2)} {&ld(&v_t)}
+                push 1 {&ld(&v_record)} call {append_region}
+                {&field_of(&v_rec, 4)} {&field_of(&v_rec, 2)} {&ld(&v_t)}
+                push 1 {&ld(&v_record)} call {append_region}
+                {&field_of(&v_rec, 1)} {&field_of(&v_rec, 0)} push 2 mul dup 0
+                push 1 {&ld(&v_record)} call {append_region}
+                dup 0 push 3 mul {&ld(&v_k)} add push 3 mul
+                {&scalar_address(scalar::FIXED)} add
+                {&ld(&v_rec)} addi 7 read_mem 3 pop 1
+                pick 3 write_mem 3
+                {&field_of(&v_rec, 2)} addi 1
+                {&ld(&v_rec)} addi 7 read_mem 3 pop 1 call {xfe_pow}
+                pick 3 write_mem 3
+                push 0 push 0 {&field_of(&v_rec, 2)} addi 1 push {omega.inverse()} pow
+                pick 3 write_mem 3 pop 1
+                addi 1
                 recurse
         );
 
+        let part_7 = if self.defer { part_7 } else { vec![] };
         [part_0, part_1, part_2, part_4, part_5, part_6, part_7].concat()
     }
 }

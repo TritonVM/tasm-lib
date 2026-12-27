@@ -69,8 +69,35 @@ pub mod record {
     /// write: the PLONK prover supplies it in memory.
     pub const BLINDER: usize = QUOTIENT_VALUE + 3;
 
+    /// The key of the deferred checks, see [`key_code`](super::key_code).
+    pub const KEY: usize = BLINDER + 3;
+
+    /// The number of regions of the deferred checks, then their
+    /// descriptors, [`DESCRIPTOR`] words each: the kind (0 for words, 1 for
+    /// extension-field elements), the number of cells, the number of cells
+    /// the verifier filled, and the address of the first word.
+    pub const NUM_REGIONS: usize = KEY + 1;
+    pub const REGIONS: usize = NUM_REGIONS + 1;
+    pub const DESCRIPTOR: usize = 4;
+    pub const MAX_REGIONS: usize = 64;
+
+    /// The scalars of the deferred checks, extension-field elements.
+    pub const SCALARS: usize = REGIONS + DESCRIPTOR * MAX_REGIONS;
+    pub const MAX_SCALARS: usize = 64;
+
     /// The number of words of a record.
-    pub const SIZE: usize = BLINDER + 3;
+    pub const SIZE: usize = SCALARS + 3 * MAX_SCALARS;
+}
+
+/// The word that identifies a [`Key`](super::deferred::Key): `16·h + 4·g + e`
+/// for the log₂ `h` of the padded height and a term with `g < 4` groups and
+/// `e`, and `16·h` without a term.
+pub fn key_code(key: &super::deferred::Key) -> u64 {
+    let term = key.term.map_or(0, |t| {
+        assert!(t.groups < 4 && (1..=3).contains(&t.e));
+        4 * t.groups as u64 + u64::from(t.e)
+    });
+    16 * u64::from(key.log2_padded_height) + term
 }
 
 /// The input of the AIR relation of one proof, and the binding words of its
@@ -180,5 +207,46 @@ impl AirInputs {
             words[3 * i..3 * i + 3].copy_from_slice(&x.coefficients);
         }
         words
+    }
+}
+
+/// Append a region to the record.
+///
+/// ```text
+/// BEFORE: _ *first_word num_filled num_cells kind *record
+/// AFTER:  _
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct AppendRegion;
+
+impl crate::prelude::BasicSnippet for AppendRegion {
+    fn parameters(&self) -> Vec<(crate::prelude::DataType, String)> {
+        use crate::prelude::DataType;
+        ["*first_word", "num_filled", "num_cells", "kind", "*record"]
+            .map(|n| (DataType::Bfe, n.to_owned()))
+            .to_vec()
+    }
+
+    fn return_values(&self) -> Vec<(crate::prelude::DataType, String)> {
+        vec![]
+    }
+
+    fn entrypoint(&self) -> String {
+        "tasmlib_verifier_plonk_append_region".to_owned()
+    }
+
+    fn code(&self, _: &mut crate::library::Library) -> Vec<LabelledInstruction> {
+        use record::*;
+        triton_asm!(
+            {self.entrypoint()}:
+                // _ *w f c k *record
+                dup 0 addi {NUM_REGIONS} read_mem 1 pop 1
+                // _ *w f c k *record n
+                dup 0 addi 1 dup 2 addi {NUM_REGIONS} write_mem 1 pop 1
+                push {DESCRIPTOR} mul add addi {REGIONS}
+                // _ *w f c k *descriptor
+                write_mem 4 pop 1
+                return
+        )
     }
 }

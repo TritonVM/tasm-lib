@@ -35,6 +35,7 @@ use super::checks::COSET_GENERATOR;
 use super::checks::P_WIDTH;
 use super::checks::PlonkChecks;
 use super::checks::val;
+use super::deferred::Shape;
 
 /// The number of random coefficients of the multiple of `X^n - 1` that
 /// blinds each wire and each accumulator. A proof that discharges the
@@ -47,14 +48,14 @@ pub const NUM_BLINDING_COEFFICIENTS: usize = 172;
 
 /// `κ·v + c`, or the constant `c` if `v` is `None`.
 #[derive(Debug, Copy, Clone)]
-struct Affine {
+pub(super) struct Affine {
     var: Option<usize>,
     coef: BFieldElement,
     cst: BFieldElement,
 }
 
 impl Affine {
-    fn constant(cst: BFieldElement) -> Self {
+    pub(super) fn constant(cst: BFieldElement) -> Self {
         let coef = bfe!(0);
         Self {
             var: None,
@@ -63,13 +64,50 @@ impl Affine {
         }
     }
 
-    fn var(var: usize) -> Self {
+    pub(super) fn var(var: usize) -> Self {
         Self {
             var: Some(var),
             coef: bfe!(1),
             cst: bfe!(0),
         }
     }
+
+    /// `s` times the form.
+    pub(super) fn scale(self, s: BFieldElement) -> Self {
+        if s.is_zero() {
+            return Self::constant(bfe!(0));
+        }
+        Self {
+            coef: self.coef * s,
+            cst: self.cst * s,
+            ..self
+        }
+    }
+
+    /// The form plus the constant `c`.
+    pub(super) fn plus(self, c: BFieldElement) -> Self {
+        Self {
+            cst: self.cst + c,
+            ..self
+        }
+    }
+}
+
+/// How the witness assigns the wire that a gate determines.
+#[derive(Debug, Copy, Clone)]
+enum Assign {
+    /// `c = q_M a b + q_L a + q_R b + q_C`, for `q_O = -1`.
+    Output,
+
+    /// `b = num/(κ·a + c)`, or 0 if `κ·a + c = 0`, with `num` the value of
+    /// wire `c` times `-q_O`, plus `-q_C`.
+    Inverse {
+        coef: BFieldElement,
+        cst: BFieldElement,
+    },
+
+    /// The gate determines no wire.
+    Check,
 }
 
 /// One gate: `q_M a b + q_L a + q_R b + q_O c + q_C = 0` on the variables in
@@ -78,15 +116,22 @@ impl Affine {
 struct Gate {
     q: [BFieldElement; 5],
     wires: [Option<usize>; 3],
+    assign: Assign,
 }
 
-/// The circuit of one AIR relation.
+/// The circuit of one AIR relation, and of the deferred checks of a
+/// [`Shape`] if it has one.
 #[derive(Debug, Clone)]
 pub struct Circuit {
     pub log2_n: u32,
 
-    /// The number of input rows, `⌈NUM_CIRCUIT_INPUTS / 3⌉`.
+    /// The number of input rows. Input cells beyond `num_inputs` hold
+    /// `zero`.
     pub num_input_rows: usize,
+
+    /// The number of inputs: [`NUM_CIRCUIT_INPUTS`], then the cells of the
+    /// shape's regions.
+    pub num_inputs: usize,
 
     /// The gates, in rows `num_input_rows..`.
     gates: Vec<Gate>,
@@ -119,7 +164,7 @@ fn input_cell(t: usize, m: usize) -> (usize, usize) {
     (m - 1 - t / 3, 2 - t % 3)
 }
 
-struct Builder {
+pub(super) struct Builder {
     gates: Vec<Gate>,
     num_vars: usize,
 }
@@ -132,11 +177,12 @@ impl Builder {
         self.gates.push(Gate {
             q: [q_m, q_l, q_r, -bfe!(1), q_c],
             wires: [a, b, Some(c)],
+            assign: Assign::Output,
         });
         Affine::var(c)
     }
 
-    fn add(&mut self, x: Affine, y: Affine) -> Affine {
+    pub(super) fn add(&mut self, x: Affine, y: Affine) -> Affine {
         let cst = x.cst + y.cst;
         match (x.var, y.var) {
             (None, _) => Affine { cst, ..y },
@@ -153,21 +199,14 @@ impl Builder {
         }
     }
 
-    fn mul(&mut self, x: Affine, y: Affine) -> Affine {
-        let scale = |f: Affine, s: BFieldElement| {
-            if s.is_zero() {
-                Affine::constant(bfe!(0))
-            } else {
-                Affine {
-                    coef: f.coef * s,
-                    cst: f.cst * s,
-                    ..f
-                }
-            }
-        };
+    pub(super) fn sub(&mut self, x: Affine, y: Affine) -> Affine {
+        self.add(x, y.scale(-bfe!(1)))
+    }
+
+    pub(super) fn mul(&mut self, x: Affine, y: Affine) -> Affine {
         match (x.var, y.var) {
-            (None, _) => scale(y, x.cst),
-            (_, None) => scale(x, y.cst),
+            (None, _) => y.scale(x.cst),
+            (_, None) => x.scale(y.cst),
             (a, b) => self.gate(
                 [
                     x.coef * y.coef,
@@ -181,7 +220,7 @@ impl Builder {
         }
     }
 
-    fn pow(&mut self, x: Affine, exponent: usize) -> Affine {
+    pub(super) fn pow(&mut self, x: Affine, exponent: usize) -> Affine {
         let mut acc = Affine::constant(bfe!(1));
         for bit in (0..usize::BITS - exponent.leading_zeros()).rev() {
             acc = self.mul(acc, acc);
@@ -191,15 +230,73 @@ impl Builder {
         }
         acc
     }
+
+    /// A variable `i` with `x·i = num`, `num` = 1 if `None`: the inverse of
+    /// `x` times `num`. If `x` is 0, the gate holds only if `num` is 0, and
+    /// then for any `i`; the witness takes `i = 0`. Panics on a constant `x`.
+    pub(super) fn inv(&mut self, x: Affine, num: Option<Affine>) -> Affine {
+        let v = x.var.expect("the inverse of a constant");
+        let i = self.num_vars;
+        self.num_vars += 1;
+        let num = num.unwrap_or(Affine::constant(bfe!(1)));
+        self.gates.push(Gate {
+            q: [x.coef, bfe!(0), x.cst, -num.coef, -num.cst],
+            wires: [Some(v), Some(i), num.var],
+            assign: Assign::Inverse {
+                coef: x.coef,
+                cst: x.cst,
+            },
+        });
+        Affine::var(i)
+    }
+
+    /// `num/x`, with `x` checked to be nonzero.
+    pub(super) fn div(&mut self, num: Affine, x: Affine) -> Affine {
+        let i = self.inv(x, None);
+        self.mul(num, i)
+    }
+
+    /// A gate that holds if `x` is 0. Panics on a constant `x`.
+    pub(super) fn assert_zero(&mut self, x: Affine) {
+        let v = x.var.expect("a constant check");
+        self.gates.push(Gate {
+            q: [bfe!(0), x.coef, bfe!(0), bfe!(0), x.cst],
+            wires: [Some(v), None, None],
+            assign: Assign::Check,
+        });
+    }
+
+    /// Horner's rule at `x` over `coefficients`, the last one first.
+    pub(super) fn horner(&mut self, coefficients: &[Affine], x: Affine) -> Affine {
+        let mut acc = Affine::constant(bfe!(0));
+        for &c in coefficients.iter().rev() {
+            let shifted = self.mul(acc, x);
+            acc = self.add(shifted, c);
+        }
+        acc
+    }
 }
 
 impl Circuit {
     /// The circuit of [`AIR_CIRCUIT`] on `2^log2_n` rows. Panics if it does
     /// not fit.
     pub fn new(log2_n: u32) -> Self {
+        Self::build(log2_n, NUM_CIRCUIT_INPUTS.div_ceil(3), None)
+    }
+
+    /// The circuit of [`AIR_CIRCUIT`] and of the deferred checks of
+    /// `shape`, on `2^log2_n` rows with `num_input_rows` input rows. Panics
+    /// if it does not fit.
+    pub fn with_shape(log2_n: u32, num_input_rows: usize, shape: &Shape) -> Self {
+        Self::build(log2_n, num_input_rows, Some(shape))
+    }
+
+    fn build(log2_n: u32, num_input_rows: usize, shape: Option<&Shape>) -> Self {
+        let num_inputs = NUM_CIRCUIT_INPUTS + shape.map_or(0, Shape::num_cells);
+        assert!(num_inputs <= 3 * num_input_rows, "the input does not fit");
         let mut b = Builder {
             gates: vec![],
-            num_vars: NUM_CIRCUIT_INPUTS,
+            num_vars: num_inputs,
         };
         let mut values: Vec<Affine> = Vec::with_capacity(AIR_CIRCUIT.nodes.len());
         for &node in AIR_CIRCUIT.nodes {
@@ -239,31 +336,25 @@ impl Circuit {
             start += constraints.len();
         }
         let quotient_value = Affine::var(tail + 5);
-        let minus_one = Affine::constant(-bfe!(1));
-        let negated = b.mul(quotient_value, minus_one);
-        let result = b.add(sum, negated);
-        let result_var = result.var.expect("the relation is not constant");
-        b.gates.push(Gate {
-            q: [bfe!(0), result.coef, bfe!(0), bfe!(0), result.cst],
-            wires: [Some(result_var), None, None],
-        });
+        let result = b.sub(sum, quotient_value);
+        b.assert_zero(result);
+
+        if let Some(shape) = shape {
+            super::deferred::gates(&mut b, shape, NUM_CIRCUIT_INPUTS);
+        }
 
         // The input cells beyond the input hold the variable `zero`, which
         // this gate sets to 0. Otherwise they would be free, and a free cell
-        // of copy j at input index t ≥ NUM_CIRCUIT_INPUTS would enter the input
-        // accumulator with the power r^(NUM_CIRCUIT_INPUTS·j + t), the power of input
-        // t - NUM_CIRCUIT_INPUTS of copy j + 1.
+        // of copy j at input index t ≥ num_inputs would enter the input
+        // accumulator with the power r^(N'·j + t) of an input of copy j + 1.
         let zero = b.num_vars;
         b.num_vars += 1;
-        b.gates.push(Gate {
-            q: [bfe!(0), bfe!(1), bfe!(0), bfe!(0), bfe!(0)],
-            wires: [Some(zero), None, None],
-        });
+        b.assert_zero(Affine::var(zero));
 
-        let num_input_rows = NUM_CIRCUIT_INPUTS.div_ceil(3);
         let circuit = Self {
             log2_n,
             num_input_rows,
+            num_inputs,
             gates: b.gates,
             num_vars: b.num_vars,
             zero,
@@ -274,6 +365,28 @@ impl Circuit {
             circuit.num_rows()
         );
         circuit
+    }
+
+    /// The number of gates.
+    pub fn num_gates(&self) -> usize {
+        self.gates.len()
+    }
+
+    /// The gates that do not hold for the witness of `inputs`.
+    pub fn failing_gates(&self, inputs: &[XFieldElement]) -> Vec<usize> {
+        let [a, b, c] = self.wires(inputs);
+        let fixed = self.fixed_columns();
+        (0..self.gates.len())
+            .filter(|&i| {
+                let row = self.num_input_rows + i;
+                let value = fixed[0][row] * a[row] * b[row]
+                    + fixed[1][row] * a[row]
+                    + fixed[2][row] * b[row]
+                    + fixed[3][row] * c[row]
+                    + fixed[4][row];
+                !value.is_zero()
+            })
+            .collect()
     }
 
     pub fn n(&self) -> usize {
@@ -291,7 +404,7 @@ impl Circuit {
         let mut positions = vec![None; 3 * n];
         for t in 0..3 * self.num_input_rows {
             let (row, w) = input_cell(t, self.num_input_rows);
-            positions[w * n + row] = Some(if t < NUM_CIRCUIT_INPUTS { t } else { self.zero });
+            positions[w * n + row] = Some(if t < self.num_inputs { t } else { self.zero });
         }
         for (i, gate) in self.gates.iter().enumerate() {
             for (w, &var) in gate.wires.iter().enumerate() {
@@ -337,18 +450,24 @@ impl Circuit {
 
     /// The wires `a, b, c` of the circuit on `inputs`, on `H`.
     pub fn wires(&self, inputs: &[XFieldElement]) -> [Vec<XFieldElement>; 3] {
-        assert_eq!(NUM_CIRCUIT_INPUTS, inputs.len());
+        assert_eq!(self.num_inputs, inputs.len());
         let mut vars = inputs.to_vec();
         vars.resize(self.num_vars, xfe!(0));
         for gate in &self.gates {
             let [q_m, q_l, q_r, q_o, q_c] = gate.q;
-            if q_o.is_zero() {
-                continue;
+            let value = |w: Option<usize>| w.map_or(xfe!(0), |v| vars[v]);
+            let [a, b, c] = gate.wires.map(value);
+            match gate.assign {
+                Assign::Output => {
+                    vars[gate.wires[2].unwrap()] = q_m * a * b + q_l * a + q_r * b + q_c;
+                }
+                Assign::Inverse { coef, cst } => {
+                    let x = coef * a + cst;
+                    let num = -(q_o * c + q_c);
+                    vars[gate.wires[1].unwrap()] = if x.is_zero() { xfe!(0) } else { num / x };
+                }
+                Assign::Check => {}
             }
-            let [a, b, c] = gate.wires.map(|w| w.map_or(xfe!(0), |v| vars[v]));
-            debug_assert!(c.is_zero());
-            let c = gate.wires[2].unwrap();
-            vars[c] = q_m * a * b + q_l * a + q_r * b + q_c;
         }
         let n = self.n();
         let positions = self.positions();

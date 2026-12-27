@@ -64,6 +64,9 @@ use crate::hashing::algebraic_hasher::sample_scalars::SampleScalars;
 use crate::library::StaticAllocation;
 use crate::memory::dyn_malloc::DynMalloc;
 use crate::prelude::*;
+use crate::verifier::plonk::air_inputs::AppendRegion;
+use crate::verifier::plonk::air_inputs::record;
+use crate::verifier::plonk::deferred::scalar;
 use crate::verifier::sample_outside_base_field::SamplePointsOutsideBaseField;
 use crate::verifier::stir;
 use crate::verifier::vm_proof_iter::dequeue_next_as::DequeueNextAs;
@@ -166,6 +169,21 @@ impl ObligationRounds {
         format!("{}_term_all", self.entrypoint())
     }
 
+    /// For a verifier that defers the AIR: `_ *record → _`. Writes the
+    /// scalars of the term of the obligations to the record, and adds the
+    /// term to its key, see [`deferred`](super::plonk::deferred). Crashes if
+    /// the term has no such form.
+    pub fn term_scalars_label(&self) -> String {
+        format!("{}_term_scalars", self.entrypoint())
+    }
+
+    /// For a verifier that defers the AIR, after the openings:
+    /// `_ *record → _`. Appends the array of every group of the term to
+    /// the regions of the record.
+    pub fn term_regions_label(&self) -> String {
+        format!("{}_term_regions", self.entrypoint())
+    }
+
     fn num_queries_table(&self) -> Vec<BFieldElement> {
         (0..TABLE_WIDTH)
             .map(|e| self.stark.obligation_num_queries(e))
@@ -219,6 +237,7 @@ impl BasicSnippet for ObligationRounds {
         let label = |name: &str| format!("{entrypoint}_{name}");
 
         let dyn_malloc = library.import(Box::new(DynMalloc));
+        let append_region = library.import(Box::new(AppendRegion));
         let sample_scalars = library.import(Box::new(SampleScalars));
         let sample_points = library.import(Box::new(SamplePointsOutsideBaseField));
         let sample_indices = library.import(Box::new(SampleIndices));
@@ -338,6 +357,8 @@ impl BasicSnippet for ObligationRounds {
         let v_e0 = var(1);
         let v_gb = var(1);
         let v_psid = var(3);
+        // the record of a verifier that defers the AIR
+        let v_record = var(1);
 
         let ld = |a: &StaticAllocation| triton_asm!(push {a.read_address()} read_mem {a.num_words()} pop 1);
         let st = |a: &StaticAllocation| triton_asm!(push {a.write_address()} write_mem {a.num_words()} pop 1);
@@ -519,7 +540,67 @@ impl BasicSnippet for ObligationRounds {
             place 6 place 6 place 6 pop 4
         );
 
+        let scalar_address =
+            |i: usize| triton_asm!({&ld(&v_record)} addi {record::SCALARS + 3 * i});
+        let deferring = triton_asm!(
+            {self.term_scalars_label()}:
+                {&st(&v_record)}
+                push 0 push 0 push 0 push 0 push 0
+                push 0 push 0 push 0 push 0 push 0 push 0 push 0
+                {&scalar_address(scalar::PSI_TERM)}
+                write_mem 5 write_mem 5 write_mem 2 pop 1
+                push {self.flag} read_mem 1 pop 1
+                skiz call {label("term_scalars_of_claim")}
+                return
+
+            {label("term_scalars_of_claim")}:
+                {&ld(&v_fast)} assert error_id {Self::UNSUPPORTED_OBLIGATION}
+                // g, the number of groups, and e
+                {&ld(&v_gend)} {&ld(&v_groups)} push -1 mul add
+                push {group::SIZE} swap 1 div_mod pop 1
+                push {scalar::MAX_GROUPS + 1} dup 1 lt
+                assert error_id {Self::UNSUPPORTED_OBLIGATION}
+                push 4 mul
+                {&ld(&v_term1)} {&ld(&v_fastg)} {&ld(&v_gb)} push 2 add mul add
+                add
+                {&ld(&v_record)} addi {record::KEY} read_mem 1 pop 1 add
+                {&ld(&v_record)} addi {record::KEY} write_mem 1 pop 1
+                {&ld(&v_fastg)} skiz call {label("term_scalar_psi")}
+                {&ld(&v_groups)} {&scalar_address(scalar::MINUS_POINTS)}
+                call {label("term_scalar_points")}
+                pop 2
+                return
+
+            {label("term_scalar_psi")}:
+                {&ld(&v_psid)} {&scalar_address(scalar::PSI_TERM)} write_mem 3 pop 1
+                return
+
+            // _ *rec *scalar
+            {label("term_scalar_points")}:
+                dup 1 {&ld(&v_gend)} eq skiz return
+                dup 1 addi {group::MINUS_POINT + 2} read_mem 3 pop 1
+                pick 3 write_mem 3
+                pick 1 addi {group::SIZE} place 1
+                recurse
+
+            {self.term_regions_label()}:
+                {&st(&v_record)}
+                push {self.flag} read_mem 1 pop 1 push 0 eq skiz return
+                {&ld(&v_groups)} call {label("term_region_loop")} pop 1
+                return
+
+            // _ *rec
+            {label("term_region_loop")}:
+                dup 0 {&ld(&v_gend)} eq skiz return
+                dup 0 addi {group::ARRAY} read_mem 1 pop 1
+                {&ld(&v_numq)} {&ld(&v_numq)} push 1 {&ld(&v_record)}
+                call {append_region}
+                addi {group::SIZE}
+                recurse
+        );
+
         let entry_points = triton_asm!(
+            {&deferring}
             // _ *claim → _
             {self.store_claim_label()}:
                 {&st(&v_claim)}
