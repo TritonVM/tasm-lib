@@ -2,11 +2,11 @@
   {
     "name": "tasmlib_verifier_stark_verify_dynamic_inner_padded_height_1024_ldt_exp_4",
     "benchmark_result": {
-      "clock_cycle_count": 151610,
-      "hash_table_height": 153525,
-      "u32_table_height": 21389,
-      "op_stack_table_height": 160131,
-      "ram_table_height": 181472
+      "clock_cycle_count": 149987,
+      "hash_table_height": 134374,
+      "u32_table_height": 21872,
+      "op_stack_table_height": 158295,
+      "ram_table_height": 175764
     },
     "case": "CommonCase"
   }
