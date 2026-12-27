@@ -32,6 +32,7 @@ use super::air_inputs::NUM_CIRCUIT_INPUTS;
 use super::air_inputs::NUM_MAIN;
 use super::checks::COPIES;
 use super::checks::COSET_GENERATOR;
+use super::checks::P_COPY_WIDTH;
 use super::checks::P_WIDTH;
 use super::checks::PlonkChecks;
 use super::checks::val;
@@ -232,12 +233,14 @@ impl Builder {
     }
 
     /// A variable `i` with `x·i = num`, `num` = 1 if `None`: the inverse of
-    /// `x` times `num`. If `x` is 0, the gate holds only if `num` is 0, and
-    /// then for any `i`; the witness takes `i = 0`. Panics on a constant `x`.
+    /// `x` times `num`. If `x` is 0, the gate holds only if `num` is 0; then a
+    /// second gate, `i·(1 - num) = 0`, sets `i = 0`, for a flag `num` ∈ {0, 1}.
+    /// Panics on a constant `x`.
     pub(super) fn inv(&mut self, x: Affine, num: Option<Affine>) -> Affine {
         let v = x.var.expect("the inverse of a constant");
         let i = self.num_vars;
         self.num_vars += 1;
+        let flagged = num.is_some();
         let num = num.unwrap_or(Affine::constant(bfe!(1)));
         self.gates.push(Gate {
             q: [x.coef, bfe!(0), x.cst, -num.coef, -num.cst],
@@ -247,6 +250,14 @@ impl Builder {
                 cst: x.cst,
             },
         });
+        if flagged {
+            // i - (κ·f + c)·i = -κ·f·i + (1 - c)·i
+            self.gates.push(Gate {
+                q: [-num.coef, bfe!(0), bfe!(1) - num.cst, bfe!(0), bfe!(0)],
+                wires: [num.var, Some(i), None],
+                assign: Assign::Check,
+            });
+        }
         Affine::var(i)
     }
 
@@ -414,11 +425,11 @@ impl Circuit {
         positions
     }
 
-    /// The nine fixed columns on `H`: `q_M, q_L, q_R, q_O, q_C, q_in` and the
-    /// labels `σ_a, σ_b, σ_c` of copy 0.
-    pub fn fixed_columns(&self) -> [Vec<BFieldElement>; P_WIDTH] {
+    /// The nine fixed columns of the circuit on `H`: `q_M, q_L, q_R, q_O,
+    /// q_C, q_in` and the labels `σ_a, σ_b, σ_c`.
+    pub fn fixed_columns(&self) -> [Vec<BFieldElement>; 9] {
         let n = self.n();
-        let mut columns: [Vec<BFieldElement>; P_WIDTH] = std::array::from_fn(|_| vec![bfe!(0); n]);
+        let mut columns: [Vec<BFieldElement>; 9] = std::array::from_fn(|_| vec![bfe!(0); n]);
         columns[5][..self.num_input_rows].fill(bfe!(1));
         for (i, gate) in self.gates.iter().enumerate() {
             for (k, &q) in gate.q.iter().enumerate() {
@@ -502,11 +513,27 @@ impl PlonkProof {
     }
 }
 
+/// The columns of the fixed tuple `P` of the circuits of the two copies:
+/// the selectors and labels of each copy, then `q_in`.
+pub fn fixed_tuple(circuits: [&Circuit; COPIES]) -> Vec<Vec<BFieldElement>> {
+    let columns = circuits.map(Circuit::fixed_columns);
+    assert!(
+        columns.iter().all(|c| c[5] == columns[0][5]),
+        "the input rows differ"
+    );
+    let mut tuple = vec![];
+    for c in &columns {
+        tuple.extend([0, 1, 2, 3, 4, 6, 7, 8].map(|k| c[k].clone()));
+    }
+    tuple.push(columns[0][5].clone());
+    debug_assert_eq!(P_WIDTH, tuple.len());
+    tuple
+}
+
 /// The witness of the obligation of the fixed tuple `P`.
-pub fn fixed_witness(snippet: &PlonkChecks, circuit: &Circuit) -> ObligationWitness {
-    let domain = ArithmeticDomain::of_length(circuit.n()).unwrap();
-    let coefficients = circuit
-        .fixed_columns()
+pub fn fixed_witness(snippet: &PlonkChecks, circuits: [&Circuit; COPIES]) -> ObligationWitness {
+    let domain = ArithmeticDomain::of_length(circuits[0].n()).unwrap();
+    let coefficients = fixed_tuple(circuits)
         .iter()
         .map(|column| {
             let lifted = column.iter().map(|&c| c.lift()).collect_vec();
@@ -536,27 +563,58 @@ fn root(witness: &ObligationWitness) -> Digest {
         .root()
 }
 
-/// The root of the obligation of the fixed tuple, the constant of
+/// The root of the obligation of the fixed tuple, an entry of the table of
 /// [`PlonkChecks`].
-pub fn fixed_root(snippet: &PlonkChecks, circuit: &Circuit) -> Digest {
-    root(&fixed_witness(snippet, circuit))
+pub fn fixed_root(snippet: &PlonkChecks, circuits: [&Circuit; COPIES]) -> Digest {
+    root(&fixed_witness(snippet, circuits))
 }
 
-/// Prove that the AIR relation holds for `inputs[0]` and `inputs[1]`, with
-/// the blinding drawn from `seed`.
+/// The input of one copy: the input of the AIR relation, the cells of the
+/// deferred checks, and the binding words, as the record holds them.
+#[derive(Debug, Clone)]
+pub struct CopyInput {
+    pub air: Vec<XFieldElement>,
+    pub cells: Vec<XFieldElement>,
+    pub binding: [BFieldElement; 10],
+}
+
+impl CopyInput {
+    /// The input of the AIR relation alone.
+    pub fn of_air(inputs: &AirInputs) -> Self {
+        Self {
+            air: inputs.inputs(),
+            cells: vec![],
+            binding: inputs.binding_words(),
+        }
+    }
+
+    /// The input of the circuit, with `blinder`.
+    fn with_blinder(&self, blinder: XFieldElement) -> Vec<XFieldElement> {
+        [self.air.clone(), vec![blinder], self.cells.clone()].concat()
+    }
+}
+
+/// Prove that the circuits hold for the inputs, with the blinding drawn from
+/// `seed`.
 pub fn prove(
     snippet: &PlonkChecks,
-    circuit: &Circuit,
-    inputs: [&AirInputs; COPIES],
+    circuits: [&Circuit; COPIES],
+    inputs: [&CopyInput; COPIES],
     seed: [u8; 32],
 ) -> PlonkProof {
     let mut rng = StdRng::from_seed(seed);
     let blinders: [XFieldElement; COPIES] = std::array::from_fn(|_| rng.random());
-    let n = circuit.n();
+    let n = circuits[0].n();
+    assert_eq!(n, circuits[1].n());
+    let m = circuits[0].num_input_rows;
     let h = ArithmeticDomain::of_length(n).unwrap();
     let omega = h.generator();
     let g = bfe!(COSET_GENERATOR);
-    let fixed = circuit.fixed_columns();
+    let fixed = fixed_tuple(circuits);
+    // the columns of `fixed`: selector `k` and label `w` of copy `j`, `q_in`
+    let sel = |j: usize, k: usize| P_COPY_WIDTH * j + k;
+    let lab = |j: usize, w: usize| P_COPY_WIDTH * j + 5 + w;
+    let q_in = COPIES * P_COPY_WIDTH;
 
     // the polynomial with values `values` on H, plus a random multiple of
     // X^n - 1
@@ -573,7 +631,7 @@ pub fn prove(
 
     let mut sponge = Tip5::init();
     for input in inputs {
-        sponge.absorb(input.binding_words());
+        sponge.absorb(input.binding);
     }
     let mut blinder_words = [bfe!(0); 10];
     for (j, b) in blinders.iter().enumerate() {
@@ -590,9 +648,8 @@ pub fn prove(
     };
 
     // round 1: wires
-    let input_values =
-        std::array::from_fn::<_, COPIES, _>(|j| [inputs[j].inputs(), vec![blinders[j]]].concat());
-    let wires = input_values.each_ref().map(|x| circuit.wires(x));
+    let wires: [_; COPIES] =
+        std::array::from_fn(|j| circuits[j].wires(&inputs[j].with_blinder(blinders[j])));
     let wire_values = wires.iter().flatten().collect_vec();
     let w_coefficients = wire_values.iter().map(|v| blinded(v)).collect_vec();
     let w_witness = witness(snippet, w_coefficients, 1);
@@ -604,7 +661,7 @@ pub fn prove(
     let delta = g.mod_pow(3);
     let mut z = vec![xfe!(1); n];
     let mut s = vec![xfe!(0); n];
-    let rho = r.mod_pow_u64(NUM_CIRCUIT_INPUTS as u64);
+    let rho = r.mod_pow_u64(3 * m as u64);
     let powers_of_rho = (0..COPIES as u32).map(|j| rho.mod_pow_u32(j)).collect_vec();
     let r3 = r * r * r;
     let mut omega_i = bfe!(1);
@@ -614,7 +671,7 @@ pub fn prove(
         for (j, copy) in wires.iter().enumerate() {
             for (w, wire) in copy.iter().enumerate() {
                 num *= wire[i] + beta * ids[w + 3 * j] * omega_i + gamma;
-                den *= wire[i] + beta * delta.mod_pow(j as u64) * fixed[6 + w][i] + gamma;
+                den *= wire[i] + beta * delta.mod_pow(j as u64) * fixed[lab(j, w)][i] + gamma;
             }
         }
         z[i + 1] = z[i] * num / den;
@@ -623,7 +680,7 @@ pub fn prove(
             .zip(&powers_of_rho)
             .map(|(copy, &p)| p * (r * r * copy[0][i] + r * copy[1][i] + copy[2][i]))
             .sum::<XFieldElement>();
-        s[i + 1] = s[i] + fixed[5][i] * ((r3 - bfe!(1)) * s[i] + rows);
+        s[i + 1] = s[i] + fixed[q_in][i] * ((r3 - bfe!(1)) * s[i] + rows);
         omega_i *= omega;
     }
     assert_eq!(xfe!(1), {
@@ -633,7 +690,7 @@ pub fn prove(
         for (j, copy) in wires.iter().enumerate() {
             for (w, wire) in copy.iter().enumerate() {
                 ratio *= (wire[i] + beta * ids[w + 3 * j] * omega_i + gamma)
-                    / (wire[i] + beta * delta.mod_pow(j as u64) * fixed[6 + w][i] + gamma);
+                    / (wire[i] + beta * delta.mod_pow(j as u64) * fixed[lab(j, w)][i] + gamma);
             }
         }
         ratio
@@ -651,7 +708,8 @@ pub fn prove(
         .iter()
         .map(|c| on_big(c))
         .collect_vec();
-    let fixed_coefficients = fixed_witness(snippet, circuit).coefficients;
+    let p_witness = fixed_witness(snippet, circuits);
+    let fixed_coefficients = &p_witness.coefficients;
     let p_big = fixed_coefficients.iter().map(|c| on_big(c)).collect_vec();
     let z_big = on_big(&z_coefficients);
     let s_big = on_big(&s_coefficients);
@@ -668,7 +726,11 @@ pub fn prove(
         let p = |k: usize| p_big[k][i];
         let gate = |j: usize| {
             let [a, b, c] = [0, 1, 2].map(|w| wire(j, w));
-            p(0) * a * b + p(1) * a + p(2) * b + p(3) * c + p(4)
+            p(sel(j, 0)) * a * b
+                + p(sel(j, 1)) * a
+                + p(sel(j, 2)) * b
+                + p(sel(j, 3)) * c
+                + p(sel(j, 4))
         };
         let c_g = (0..COPIES)
             .map(|j| r.mod_pow_u32(j as u32) * gate(j))
@@ -682,13 +744,13 @@ pub fn prove(
                 powers_of_rho[j] * (r * r * a + r * b + c)
             })
             .sum::<XFieldElement>();
-        let c_s1 = (s_big[next] - s_big[i] - p(5) * ((r3 - bfe!(1)) * s_big[i] + rows))
+        let c_s1 = (s_big[next] - s_big[i] - p(q_in) * ((r3 - bfe!(1)) * s_big[i] + rows))
             * (x - omega_inverse);
         let (mut sigma_side, mut id_side) = (z_big[next], z_big[i]);
         for j in 0..COPIES {
             for w in 0..3 {
                 let wire = wire(j, w);
-                sigma_side *= wire + beta * delta.mod_pow(j as u64) * p(6 + w) + gamma;
+                sigma_side *= wire + beta * delta.mod_pow(j as u64) * p(lab(j, w)) + gamma;
                 id_side *= wire + beta * ids[w + 3 * j] * x + gamma;
             }
         }
@@ -722,7 +784,6 @@ pub fn prove(
             .map(|p| p.evaluate(x))
             .collect_vec()
     };
-    let p_witness = fixed_witness(snippet, circuit);
     let values = [
         evaluate(&w_witness, zeta),
         evaluate(&z_witness, zeta),

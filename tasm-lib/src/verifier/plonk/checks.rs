@@ -12,7 +12,6 @@ use triton_vm::prelude::*;
 use twenty_first::math::traits::PrimitiveRootOfUnity;
 
 use super::air_inputs::NUM_AUX;
-use super::air_inputs::NUM_CIRCUIT_INPUTS;
 use super::air_inputs::NUM_MAIN;
 use super::air_inputs::NUM_TAIL;
 use super::air_inputs::record;
@@ -28,8 +27,13 @@ pub const W_WIDTH: usize = 3 * COPIES;
 /// The width of `Z = (z, s, t_G, t_z0, t_z1, t_s0, t_s1, t_s2)`.
 pub const Z_WIDTH: usize = 8;
 
-/// The width of `P = (q_M, q_L, q_R, q_O, q_C, q_in, σ_a, σ_b, σ_c)`.
-pub const P_WIDTH: usize = 9;
+/// The number of columns of `P` per copy: `q_M, q_L, q_R, q_O, q_C, σ_a,
+/// σ_b, σ_c`.
+pub const P_COPY_WIDTH: usize = 8;
+
+/// The width of `P`: the columns of each copy, then `q_in`, which the copies
+/// share.
+pub const P_WIDTH: usize = COPIES * P_COPY_WIDTH + 1;
 
 /// The generator of `𝔽^×` whose powers `g^0, …, g^5` are the labels
 /// `μ_w δ^j` of the wires, with `μ_w = g^w` and `δ = g^3`.
@@ -52,15 +56,14 @@ pub mod val {
     pub const Z_NEXT: usize = Z + super::Z_WIDTH;
     pub const S_NEXT: usize = Z_NEXT + 1;
     pub const P: usize = Z_NEXT + super::Z_WIDTH;
-    pub const Q_M: usize = P;
-    pub const Q_L: usize = P + 1;
-    pub const Q_R: usize = P + 2;
-    pub const Q_O: usize = P + 3;
-    pub const Q_C: usize = P + 4;
-    pub const Q_IN: usize = P + 5;
-    pub const fn sigma(w: usize) -> usize {
-        P + 6 + w
+    /// Selector `k` of copy `j`: `q_M, q_L, q_R, q_O, q_C` for `k = 0..5`.
+    pub const fn q(j: usize, k: usize) -> usize {
+        P + super::P_COPY_WIDTH * j + k
     }
+    pub const fn sigma(j: usize, w: usize) -> usize {
+        q(j, 5 + w)
+    }
+    pub const Q_IN: usize = P + super::COPIES * super::P_COPY_WIDTH;
     pub const COUNT: usize = P + super::P_WIDTH;
 }
 
@@ -84,12 +87,18 @@ mod slot {
     pub const L0: usize = 18;
     pub const LN: usize = 19;
     pub const BETA_ZETA: usize = 20;
-    pub const COUNT: usize = 21;
+    /// The Horner value of the input of copy 1.
+    pub const V1: usize = 21;
+    /// The root of `P` for the keys of the inner proofs, and 1 once found.
+    pub const ROOT_P: usize = 22;
+    pub const FOUND: usize = 24;
+    pub const COUNT: usize = 25;
 }
 
 const ERROR_ID: usize = 720;
 
-/// The PLONK checks of V₂ for one proof of two AIR relations.
+/// The PLONK checks of V₂ for one proof of the AIR relations and the deferred
+/// checks of its two inner proofs.
 ///
 /// ```text
 /// BEFORE: _ *record0 *record1 *values
@@ -99,18 +108,30 @@ const ERROR_ID: usize = 720;
 /// `*record_i` is the [record] of inner proof
 /// `i`, and `*values` points to the [`val::COUNT`] values of the
 /// obligations, extension-field elements. Copy `i` of the circuit has the
-/// input of the AIR relation of inner proof `i` followed by the blinder of
-/// the record, [`NUM_CIRCUIT_INPUTS`] elements.
+/// input of the AIR relation of inner proof `i`, the blinder of the record,
+/// and the cells of the regions of the record, padded with zeros to
+/// `3·num_input_rows` elements. The circuit of copy `i` depends on the key
+/// of inner proof `i`; `roots` holds the root of `P` for each supported pair
+/// of keys, and other pairs fail.
 /// The roots of `W` and `Z` come from the secret input, each as 5
 /// individual tokens in reverse.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct PlonkChecks {
     pub log2_n: u32,
+    /// The number of input rows of both circuits.
+    pub num_input_rows: usize,
     pub log2_domain_length: u32,
     pub domain_offset: BFieldElement,
     /// The degree bound `d_y` of the batched DEEP word.
     pub degree_bound_dy: u32,
-    pub root_p: Digest,
+    /// The root of `P` for each [pair code](pair_code) of supported keys.
+    pub roots: Vec<(u64, Digest)>,
+}
+
+/// The code of the keys of the two inner proofs, from their
+/// [codes](super::air_inputs::key_code).
+pub fn pair_code(codes: [u64; COPIES]) -> u64 {
+    (codes[0] << 16) + codes[1]
 }
 
 /// Where one word of the obligation stream comes from.
@@ -135,6 +156,7 @@ impl PlonkChecks {
         &self,
         root_w: Digest,
         root_z: Digest,
+        root_p: Digest,
         zeta: XFieldElement,
         values: &[XFieldElement],
     ) -> Vec<Obligation> {
@@ -157,7 +179,7 @@ impl PlonkChecks {
                 vec![zeta, zeta_next],
                 &values[val::Z..val::P],
             ),
-            obligation(self.root_p, P_WIDTH, vec![zeta], &values[val::P..]),
+            obligation(root_p, P_WIDTH, vec![zeta], &values[val::P..]),
         ]
     }
 
@@ -177,12 +199,13 @@ impl PlonkChecks {
         };
         let root_w = Digest::new(words(3 * slot::ROOT_W, 5).try_into().unwrap());
         let root_z = Digest::new(words(3 * slot::ROOT_Z, 5).try_into().unwrap());
+        let root_p = Digest::new(words(3 * slot::ROOT_P, 5).try_into().unwrap());
         let zeta = XFieldElement::new(words(3 * slot::ZETA, 3).try_into().unwrap());
         let zeta_next = XFieldElement::new(words(3 * slot::ZETA_NEXT, 3).try_into().unwrap());
         let values = (0..val::COUNT)
             .map(|t| XFieldElement::new(std::array::from_fn(|i| mark(Source::Value(3 * t + i)))))
             .collect::<Vec<_>>();
-        let mut obligations = self.obligations(root_w, root_z, zeta, &values);
+        let mut obligations = self.obligations(root_w, root_z, root_p, zeta, &values);
         obligations[1].points[1] = zeta_next;
 
         Obligation::stream(&obligations)
@@ -302,6 +325,13 @@ impl BasicSnippet for PlonkChecks {
 
     fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
         let scratch = library.kmalloc(3 * slot::COUNT as u32).write_address();
+        let pow = library.import(Box::new(crate::arithmetic::xfe::mod_pow_u32::XfeModPowU32));
+        // the descriptor at hand and the first descriptor, and the fields of
+        // the region at hand
+        let words = library.kmalloc(9).write_address();
+        let word = |i: u64| words + bfe!(i);
+        let [cur, end, kind, deficit, filled, ptr, num_steps, end1, end4] =
+            std::array::from_fn(|i| word(i as u64));
         let mut b = Builder {
             code: String::new(),
             depth: 0,
@@ -372,6 +402,121 @@ impl BasicSnippet for PlonkChecks {
                     region(format!("dup 15 addi {pointer} read_mem 1 pop 1"), len)
                 })
                 .collect::<String>();
+        // the root of P for the pair of keys
+        let entrypoint = self.entrypoint();
+        let root_label = |i: usize| format!("{entrypoint}_root_{i}");
+        let lookup = self
+            .roots
+            .iter()
+            .enumerate()
+            .map(|(i, (code, _))| format!("dup 0 push {code} eq skiz call {}\n", root_label(i)))
+            .collect::<String>();
+        let root_p = s(slot::ROOT_P);
+        let found = s(slot::FOUND);
+        let roots = self
+            .roots
+            .iter()
+            .enumerate()
+            .map(|(i, (_, root))| {
+                let words = root.values().iter().rev().map(|w| format!("push {w} ")).collect::<String>();
+                format!(
+                    "{}: {words} push {root_p} write_mem 5 pop 1 push 1 push {found} write_mem 1 pop 1 return\n",
+                    root_label(i)
+                )
+            })
+            .collect::<String>();
+        let key = record::KEY;
+        let select_root = format!(
+            "// _ *record0 *record1 *values
+             push 0 push {found} write_mem 1 pop 1
+             dup 2 addi {key} read_mem 1 pop 1 push {} mul
+             dup 2 addi {key} read_mem 1 pop 1 add
+             {lookup}
+             pop 1
+             push {found} read_mem 1 pop 1 assert error_id {}",
+            1 << 16,
+            ERROR_ID + 1,
+        );
+
+        // The Horner value of the regions of a record, from the last cell of
+        // the last region: a region's cells beyond those filled are zero, by
+        // a power of r.
+        // _ *rec g g g [r³] [r²] [r] [acc] → the same, with acc updated
+        let r_word = s(slot::R) + bfe!(2);
+        let regions_label = format!("{entrypoint}_regions");
+        let region_kinds = [("word", 1, "read_mem 1 pop 1 add", 3, "b_horner3"), ("xfe", 3, "read_mem 3 pop 1 xx_add", 9, "x_horner3")]
+            .map(|(name, size, add_cell, step, horner)| {
+                let l = |x: &str| format!("{entrypoint}_{name}_{x}");
+                format!(
+                    "{region}:
+                       push {ptr} read_mem 1 pop 1 push {filled} read_mem 1 pop 1 push {size} mul add addi -1
+                       push 3 push {filled} read_mem 1 pop 1 div_mod
+                       // _ [acc] *last q r
+                       swap 1 push {num_steps} write_mem 1 pop 1
+                       call {head}
+                       pop 1
+                       // _ g g g [r³] [r²] [r] [acc] *p: single steps to end1, then
+                       // four at a time to end4. The instruction overwrites the g's.
+                       push 4 push {num_steps} read_mem 1 pop 1 div_mod
+                       push -{step} mul dup 2 add push {end1} write_mem 1 pop 1
+                       push -{step4} mul push {end1} read_mem 1 pop 1 add push {end4} write_mem 1 pop 1
+                       call {body1}
+                       call {body4}
+                       pop 1
+                       return
+                     {head}:
+                       dup 0 push 0 eq skiz return
+                       pick 4 pick 4 pick 4 push {r_word} read_mem 3 pop 1 xx_mul
+                       dup 4 {add_cell}
+                       pick 4 addi -{size} pick 4 addi -1
+                       recurse
+                     {body1}:
+                       dup 0 push {end1} read_mem 1 pop 1 eq skiz return
+                       {horner}
+                       recurse
+                     {body4}:
+                       dup 0 push {end4} read_mem 1 pop 1 eq skiz return
+                       {horner} {horner} {horner} {horner}
+                       recurse
+                    ",
+                    region = l("region"),
+                    head = l("head"),
+                    body1 = l("body1"),
+                    body4 = l("body4"),
+                    step4 = 4 * step,
+                )
+            })
+            .join("\n");
+        let regions_code = format!(
+            "{regions_label}:
+               dup 15 addi {first} push {end} write_mem 1 pop 1
+               dup 15 addi {num} read_mem 1 pop 1 push {d} mul push {end} read_mem 1 pop 1 add
+               push {cur} write_mem 1 pop 1
+               call {regions_label}_loop
+               return
+             {regions_label}_loop:
+               push {cur} read_mem 1 pop 1 push {end} read_mem 1 pop 1 eq skiz return
+               push {cur} read_mem 1 pop 1 addi 3 read_mem 4 pop 1
+               // _ [acc] ptr filled cells kind
+               push {kind} write_mem 1 pop 1
+               dup 1 push -1 mul add push {deficit} write_mem 1 pop 1
+               push {filled} write_mem 1 pop 1
+               push {ptr} write_mem 1 pop 1
+               push {deficit} read_mem 1 pop 1 push 0 eq push 0 eq skiz call {regions_label}_skip
+               push {kind} read_mem 1 pop 1 skiz call {entrypoint}_xfe_region
+               push {kind} read_mem 1 pop 1 push 0 eq skiz call {entrypoint}_word_region
+               push {cur} read_mem 1 pop 1 addi -{d} push {cur} write_mem 1 pop 1
+               recurse
+             {regions_label}_skip:
+               push {deficit} read_mem 1 pop 1 push {r_word} read_mem 3 pop 1 call {pow} xx_mul
+               return
+             {region_kinds}
+            ",
+            first = record::REGIONS as i64 - record::DESCRIPTOR as i64,
+            num = record::NUM_REGIONS,
+            d = record::DESCRIPTOR,
+        );
+
         let horner = format!(
             "pick 2 pick 2
              push {ws} {alpha_powers}
@@ -379,8 +524,11 @@ impl BasicSnippet for PlonkChecks {
              addi 11 read_mem 5 read_mem 5 read_mem 2 pop 1
              push 0 push 0 push 0
              // _ *values *record0 *record1 g g g [r³] [r²] [r] [acc]
+             call {regions_label}
              {copy}
+             push {v1} write_mem 3 pop 1 push 0 push 0 push 0
              pick 15 pop 1
+             call {regions_label}
              {copy}
              pick 15 pop 1
              place 14 place 14 place 14 pop 5 pop 5 pop 2
@@ -392,11 +540,19 @@ impl BasicSnippet for PlonkChecks {
                 .collect::<Vec<_>>()
                 .join(" "),
             v = s(slot::V),
+            v1 = s(slot::V1),
         );
-        b.code = transcript + "\n" + &horner + "\n";
+        b.code = select_root + "\n" + &transcript + "\n" + &horner + "\n";
 
-        b.pow(slot::R, NUM_CIRCUIT_INPUTS as u64);
+        // v = V_0 + ρ V_1, ρ = r^(3m)
+        b.pow(slot::R, 3 * self.num_input_rows as u64);
         b.st(slot::RHO);
+        b.ld(slot::V1);
+        b.ld(slot::RHO);
+        b.mul();
+        b.ld(slot::V);
+        b.add();
+        b.st(slot::V);
         b.ld(slot::ZETA);
         b.mulc(omega);
         b.st(slot::ZETA_NEXT);
@@ -431,18 +587,18 @@ impl BasicSnippet for PlonkChecks {
         // C_G = G_0 + r·G_1
         for j in (0..COPIES).rev() {
             let [a, bb, c] = [0, 1, 2].map(|w| val::wire(j, w));
-            b.ldv(val::Q_M);
+            b.ldv(val::q(j, 0));
             b.ldv(a);
             b.mul();
             b.ldv(bb);
             b.mul();
-            for (q, w) in [(val::Q_L, a), (val::Q_R, bb), (val::Q_O, c)] {
+            for (q, w) in [(val::q(j, 1), a), (val::q(j, 2), bb), (val::q(j, 3), c)] {
                 b.ldv(q);
                 b.ldv(w);
                 b.mul();
                 b.add();
             }
-            b.ldv(val::Q_C);
+            b.ldv(val::q(j, 4));
             b.add();
             if j > 0 {
                 b.ld(slot::R);
@@ -508,7 +664,7 @@ impl BasicSnippet for PlonkChecks {
         for j in 0..COPIES {
             for w in 0..3 {
                 b.ld(slot::BETA);
-                b.ldv(val::sigma(w));
+                b.ldv(val::sigma(j, w));
                 b.mul();
                 if j > 0 {
                     b.mulc(g.mod_pow(3 * j as u64));
@@ -568,10 +724,12 @@ impl BasicSnippet for PlonkChecks {
 
         let code = b.code;
         triton_asm!(
-            {self.entrypoint()}:
+            {entrypoint}:
                 {code}
                 pop 1
                 return
+            {roots}
+            {regions_code}
         )
     }
 }
@@ -583,12 +741,26 @@ mod tests {
     use twenty_first::prelude::Sponge;
     use twenty_first::prelude::Tip5;
 
+    use super::super::air_inputs::NUM_CIRCUIT_INPUTS;
     use super::*;
     use crate::test_helpers::prepend_program_with_stack_setup;
 
     const RECORDS: [u64; 2] = [100_000, 200_000];
     const ROWS: u64 = 300_000;
     const VALUES: u64 = 50_000;
+    const CELLS: u64 = 600_000;
+
+    /// The regions of each copy, as (kind, cells, filled): 0 for words, 1 for
+    /// extension-field elements.
+    const REGIONS: [&[(u64, usize, usize)]; COPIES] = [
+        &[(0, 7, 5), (1, 10, 10), (0, 9, 9), (1, 4, 1)],
+        &[(1, 5, 2), (0, 3, 3), (0, 1, 0), (1, 8, 8)],
+    ];
+
+    /// The address of the first cell of region `i` of copy `j`.
+    fn cell_address(j: usize, i: usize) -> u64 {
+        CELLS + 100_000 * (64 * j + i) as u64
+    }
 
     /// The address of row `k` (0: next aux, 1: next main, 2: current aux,
     /// 3: current main) of copy `j`.
@@ -628,22 +800,78 @@ mod tests {
     }
 
     /// The memory of the records of inputs `x` and binding words `deep`, and
-    /// of the values.
+    /// of the values. The inputs beyond [`NUM_CIRCUIT_INPUTS`] are the cells
+    /// of [`REGIONS`] if `with_regions`; memory holds garbage after the
+    /// filled cells of each region.
     fn memory(
         deep: &[[BFieldElement; 10]],
         x: &[Vec<XFieldElement>],
         values: &[XFieldElement],
+        with_regions: bool,
+    ) -> std::collections::HashMap<BFieldElement, BFieldElement> {
+        let regions = if with_regions {
+            REGIONS.map(<[_]>::to_vec)
+        } else {
+            [vec![], vec![]]
+        };
+        memory_of(deep, x, values, &regions, [0, 0])
+    }
+
+    /// As [`memory`], with the regions and the key codes of each copy.
+    fn memory_of(
+        deep: &[[BFieldElement; 10]],
+        x: &[Vec<XFieldElement>],
+        values: &[XFieldElement],
+        regions: &[Vec<(u64, usize, usize)>; COPIES],
+        keys: [u64; COPIES],
     ) -> std::collections::HashMap<BFieldElement, BFieldElement> {
         let mut ram = std::collections::HashMap::new();
+        for (j, x) in x.iter().enumerate() {
+            let (air, mut cells) = x.split_at(NUM_CIRCUIT_INPUTS);
+            for (t, x) in air.iter().enumerate() {
+                write_xfes(&mut ram, input_address(j, t), &[*x]);
+            }
+            ram.insert(bfe!(RECORDS[j] + record::KEY as u64), bfe!(keys[j]));
+            let regions = &regions[j];
+            ram.insert(
+                bfe!(RECORDS[j] + record::NUM_REGIONS as u64),
+                bfe!(regions.len() as u64),
+            );
+            for (i, &(kind, num_cells, filled)) in regions.iter().enumerate() {
+                let at = cell_address(j, i);
+                let descriptor = RECORDS[j] + (record::REGIONS + record::DESCRIPTOR * i) as u64;
+                for (k, w) in [kind, num_cells as u64, filled as u64, at]
+                    .into_iter()
+                    .enumerate()
+                {
+                    ram.insert(bfe!(descriptor + k as u64), bfe!(w));
+                }
+                for (c, x) in cells[..num_cells].iter().enumerate() {
+                    let garbage = bfe!(1_000 + c as u64);
+                    match kind {
+                        0 => {
+                            let word = if c < filled {
+                                x.coefficients[0]
+                            } else {
+                                garbage
+                            };
+                            ram.insert(bfe!(at + c as u64), word);
+                        }
+                        _ => {
+                            let x = if c < filled { *x } else { garbage.lift() };
+                            write_xfes(&mut ram, at + 3 * c as u64, &[x]);
+                        }
+                    }
+                }
+                cells = &cells[num_cells..];
+            }
+        }
         for (j, d) in deep.iter().enumerate() {
             for (t, &w) in d.iter().enumerate() {
                 ram.insert(bfe!(RECORDS[j] + (record::BINDING + t) as u64), w);
             }
             for k in 0..4 {
                 ram.insert(bfe!(RECORDS[j] + k as u64), bfe!(row_address(j, k)));
-            }
-            for (t, x) in x[j].iter().enumerate() {
-                write_xfes(&mut ram, input_address(j, t), &[*x]);
             }
         }
         write_xfes(&mut ram, VALUES, values);
@@ -652,18 +880,35 @@ mod tests {
 
     /// An instance whose values satisfy the six checks.
     fn instance(seed: u64) -> Instance {
-        let num_inputs = NUM_CIRCUIT_INPUTS;
         let mut rng = StdRng::seed_from_u64(seed);
+        let num_cells = REGIONS.map(|r| r.iter().map(|&(_, c, _)| c).sum::<usize>());
+        let max_inputs = NUM_CIRCUIT_INPUTS + num_cells.iter().max().unwrap();
+        let root_p = rng.random();
         let snippet = PlonkChecks {
             log2_n: 14,
+            num_input_rows: max_inputs.div_ceil(3) + 1,
             log2_domain_length: 22,
             domain_offset: bfe!(7),
             degree_bound_dy: 1 << 20,
-            root_p: rng.random(),
+            roots: vec![(17, rng.random()), (0, root_p), (5, rng.random())],
         };
         let deep: [[BFieldElement; 10]; 2] = rng.random();
-        let x: [Vec<XFieldElement>; 2] =
-            std::array::from_fn(|_| (0..num_inputs).map(|_| rng.random()).collect());
+        // the cells beyond those filled are zero, and word cells lie in 𝔽
+        let x: [Vec<XFieldElement>; 2] = std::array::from_fn(|j| {
+            let air = (0..NUM_CIRCUIT_INPUTS)
+                .map(|_| rng.random())
+                .collect::<Vec<_>>();
+            let cells = REGIONS[j].iter().flat_map(|&(kind, num_cells, filled)| {
+                (0..num_cells)
+                    .map(|c| match (c < filled, kind) {
+                        (false, _) => xfe!(0),
+                        (true, 0) => rng.random::<BFieldElement>().lift(),
+                        (true, _) => rng.random(),
+                    })
+                    .collect::<Vec<_>>()
+            });
+            air.into_iter().chain(cells.collect::<Vec<_>>()).collect()
+        });
         let (root_w, root_z): (Digest, Digest) = rng.random();
 
         let mut sponge = Tip5::init();
@@ -690,7 +935,7 @@ mod tests {
         let zeta = xfe(&absorb_root(&mut sponge, root_z));
 
         let horner = |xs: &[XFieldElement]| xs.iter().rev().fold(xfe!(0), |acc, &c| acc * r + c);
-        let rho = r.mod_pow_u32(num_inputs as u32);
+        let rho = r.mod_pow_u32(3 * snippet.num_input_rows as u32);
         let v = horner(&x[0]) + rho * horner(&x[1]);
 
         let n = snippet.n();
@@ -703,11 +948,11 @@ mod tests {
         let vl = |t: usize| values[t];
         let gate = |j: usize| {
             let [a, b, c] = [0, 1, 2].map(|w| vl(val::wire(j, w)));
-            vl(val::Q_M) * a * b
-                + vl(val::Q_L) * a
-                + vl(val::Q_R) * b
-                + vl(val::Q_O) * c
-                + vl(val::Q_C)
+            vl(val::q(j, 0)) * a * b
+                + vl(val::q(j, 1)) * a
+                + vl(val::q(j, 2)) * b
+                + vl(val::q(j, 3)) * c
+                + vl(val::q(j, 4))
         };
         let c_g = gate(0) + r * gate(1);
         let c_z0 = l0 * (vl(val::Z) - xfe!(1));
@@ -729,7 +974,7 @@ mod tests {
             for w in 0..3 {
                 let wire = vl(val::wire(j, w));
                 let delta = g.mod_pow(3 * j as u64);
-                sigma_side *= wire + beta * delta * vl(val::sigma(w)) + gamma;
+                sigma_side *= wire + beta * delta * vl(val::sigma(j, w)) + gamma;
                 id_side *= wire + beta * g.mod_pow((w + 3 * j) as u64) * zeta + gamma;
             }
         }
@@ -745,13 +990,13 @@ mod tests {
             values[t] = c / zh;
         }
 
-        let ram = memory(&deep, &x, &values);
+        let ram = memory(&deep, &x, &values, true);
         let tokens = [root_w, root_z]
             .iter()
             .flat_map(|d| d.values().into_iter().rev())
             .collect::<Vec<_>>();
         let nd = NonDeterminism::new(tokens).with_ram(ram);
-        let obligations = snippet.obligations(root_w, root_z, zeta, &values);
+        let obligations = snippet.obligations(root_w, root_z, root_p, zeta, &values);
         Instance {
             snippet,
             nd,
@@ -819,16 +1064,137 @@ mod tests {
             .windows(2)
             .flat_map(|w| [w[0], w[1] - 1])
             .collect::<Vec<_>>();
-        for (copy, t) in (0..COPIES).flat_map(|j| inputs.iter().map(move |&t| (j, t))) {
+        // and the first and last filled cell of each region
+        let cells = |j: usize| {
+            REGIONS[j]
+                .iter()
+                .enumerate()
+                .filter(|&(_, &(_, _, filled))| filled > 0)
+                .flat_map(move |(i, &(kind, _, filled))| {
+                    let size = 1 + 2 * kind;
+                    [0, filled - 1].map(|c| cell_address(j, i) + size * c as u64 + size - 1)
+                })
+                .collect::<Vec<_>>()
+        };
+        let addresses = (0..COPIES).flat_map(|j| {
+            inputs
+                .iter()
+                .map(move |&t| (j, input_address(j, t) + 2))
+                .chain(cells(j).into_iter().map(move |a| (j, a)))
+        });
+        for (copy, address) in addresses {
+            let t = address;
             let mut nd = instance.nd.clone();
-            let address = bfe!(input_address(copy, t) + 2);
+            let address = bfe!(address);
             *nd.ram.get_mut(&address).unwrap() += bfe!(1);
             let err = run(&instance.snippet, nd).unwrap_err();
             assert!(
                 err.contains(&ERROR_ID.to_string()),
-                "copy {copy}, input {t}: {err}"
+                "copy {copy}, address {t}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn an_unsupported_pair_of_keys_fails() {
+        let instance = instance(0);
+        let mut nd = instance.nd.clone();
+        nd.ram
+            .insert(bfe!(RECORDS[1] + record::KEY as u64), bfe!(1));
+        let err = run(&instance.snippet, nd).unwrap_err();
+        assert!(err.contains(&(ERROR_ID + 1).to_string()), "{err}");
+    }
+
+    /// A proof of the prover for the records that the verifier that defers
+    /// the AIR writes for two proofs of different keys passes.
+    #[test]
+    fn a_proof_for_the_deferred_checks_of_two_proofs_passes() {
+        use super::super::air_inputs::key_code;
+        use super::super::deferred::Shape;
+        use super::super::deferred::read_cells;
+        use super::super::prover;
+        use crate::verifier::stark_verify::tests::DEFERRING_RECORD;
+        use crate::verifier::stark_verify::tests::proof_with_direct_obligations;
+        use crate::verifier::stark_verify::tests::run_deferring_verifier;
+
+        let stark = Stark::default();
+        let program = triton_program!(read_io 1 push 2 mul write_io 1 halt);
+        let (_, claim, proof) = triton_vm::prove_program(
+            program,
+            PublicInput::new(bfe_vec![21]),
+            NonDeterminism::default(),
+        )
+        .unwrap();
+        let pairs = [(claim, proof), proof_with_direct_obligations(stark, 2)];
+        let record = bfe!(DEFERRING_RECORD);
+        let copies = pairs.each_ref().map(|(claim, proof)| {
+            let (air, ram) = run_deferring_verifier(stark, claim, proof).unwrap();
+            let word = |a: BFieldElement| ram.get(&a).copied().unwrap_or_default();
+            let (key, cells) = read_cells(&stark, word, record);
+            let at = |offset: usize| word(record + bfe!(offset as u64));
+            let regions = (0..at(record::NUM_REGIONS).value() as usize)
+                .map(|i| {
+                    let d = |k: usize| at(record::REGIONS + record::DESCRIPTOR * i + k).value();
+                    (d(0), d(1) as usize, d(2) as usize)
+                })
+                .collect::<Vec<_>>();
+            let binding = std::array::from_fn(|i| at(record::BINDING + i));
+            let air = air[..NUM_CIRCUIT_INPUTS - 1].to_vec();
+            (
+                key,
+                regions,
+                prover::CopyInput {
+                    air,
+                    cells,
+                    binding,
+                },
+            )
+        });
+        let shapes = copies.each_ref().map(|(key, ..)| Shape::new(&stark, *key));
+        let m = shapes
+            .iter()
+            .map(|s| NUM_CIRCUIT_INPUTS + s.num_cells())
+            .max()
+            .unwrap();
+        let m = m.div_ceil(3);
+        let circuits = shapes
+            .each_ref()
+            .map(|s| prover::Circuit::with_shape(16, m, s));
+        let codes = copies.each_ref().map(|(key, ..)| key_code(key));
+        let mut snippet = PlonkChecks {
+            log2_n: 16,
+            num_input_rows: m,
+            log2_domain_length: 19,
+            domain_offset: bfe!(7),
+            degree_bound_dy: 1 << 18,
+            roots: vec![],
+        };
+        let root = prover::fixed_root(&snippet, [&circuits[0], &circuits[1]]);
+        snippet.roots = vec![(pair_code(codes), root)];
+        let proof = prover::prove(
+            &snippet,
+            [&circuits[0], &circuits[1]],
+            [&copies[0].2, &copies[1].2],
+            [0; 32],
+        );
+
+        let deep = copies.each_ref().map(|c| c.2.binding);
+        let x = [0, 1].map(|j| {
+            let c = &copies[j].2;
+            [c.air.clone(), vec![proof.blinders[j]], c.cells.clone()].concat()
+        });
+        let regions = copies.each_ref().map(|c| c.1.clone());
+        let ram = memory_of(&deep, &x, &proof.values, &regions, codes);
+        let stream = run(&snippet, NonDeterminism::new(proof.tokens()).with_ram(ram)).unwrap();
+        let obligations = proof
+            .witnesses
+            .iter()
+            .map(|w| {
+                w.obligation(snippet.degree_bound_dy - 2 + w.points.len() as u32)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(Obligation::stream(&obligations), stream);
     }
 
     #[ignore = "prints a profile"]
@@ -867,17 +1233,25 @@ mod tests {
         let circuit = prover::Circuit::new(14);
         let mut snippet = PlonkChecks {
             log2_n: 14,
+            num_input_rows: circuit.num_input_rows,
             log2_domain_length: 17,
             domain_offset: bfe!(7),
             degree_bound_dy: 1 << 17,
-            root_p: Digest::default(),
+            roots: vec![],
         };
-        snippet.root_p = prover::fixed_root(&snippet, &circuit);
-        let proof = prover::prove(&snippet, &circuit, [&inputs[0], &inputs[1]], [0; 32]);
+        snippet.roots = vec![(0, prover::fixed_root(&snippet, [&circuit, &circuit]))];
+        let copies = inputs.each_ref().map(prover::CopyInput::of_air);
+        let proof = prover::prove(
+            &snippet,
+            [&circuit, &circuit],
+            [&copies[0], &copies[1]],
+            [0; 32],
+        );
 
         let deep = inputs.each_ref().map(|i| i.binding_words());
         let x = [0, 1].map(|j| [inputs[j].inputs(), vec![proof.blinders[j]]].concat());
-        let nd = NonDeterminism::new(proof.tokens()).with_ram(memory(&deep, &x, &proof.values));
+        let nd =
+            NonDeterminism::new(proof.tokens()).with_ram(memory(&deep, &x, &proof.values, false));
         let stream = run(&snippet, nd).unwrap();
         let obligations = proof
             .witnesses
@@ -892,12 +1266,19 @@ mod tests {
         // a proof for a changed input fails
         let mut changed = inputs[1].clone();
         changed.quotient_value += bfe!(1);
-        let proof = prover::prove(&snippet, &circuit, [&inputs[0], &changed], [0; 32]);
+        let changed_copy = prover::CopyInput::of_air(&changed);
+        let proof = prover::prove(
+            &snippet,
+            [&circuit, &circuit],
+            [&copies[0], &changed_copy],
+            [0; 32],
+        );
         let x = [
             [inputs[0].inputs(), vec![proof.blinders[0]]].concat(),
             [changed.inputs(), vec![proof.blinders[1]]].concat(),
         ];
-        let nd = NonDeterminism::new(proof.tokens()).with_ram(memory(&deep, &x, &proof.values));
+        let nd =
+            NonDeterminism::new(proof.tokens()).with_ram(memory(&deep, &x, &proof.values, false));
         let err = run(&snippet, nd).unwrap_err();
         assert!(err.contains(&ERROR_ID.to_string()), "{err}");
     }

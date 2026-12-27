@@ -2025,7 +2025,7 @@ pub mod tests {
     /// Run the verifier that defers the AIR on `proof`, with the record at
     /// `record`, and return the inputs of the AIR relation that it leaves in
     /// memory, in the order of `AirInputs::inputs`, and the memory.
-    fn run_deferring_verifier(
+    pub(crate) fn run_deferring_verifier(
         stark: Stark,
         claim: &Claim,
         proof: &Proof,
@@ -2075,8 +2075,41 @@ pub mod tests {
         Ok((inputs, vm_state.ram))
     }
 
+    /// Prints the profile of the verifier that defers the AIR on a proof of
+    /// direct obligations with exponent `CORRECTION + 1`, default 3.
+    #[ignore = "prints a profile; for performance work"]
+    #[macro_rules_attr::apply(test)]
+    fn profile_deferring_verifier() {
+        let stark = Stark::default();
+        let c = std::env::var("CORRECTION").map_or(2, |v| v.parse().unwrap());
+        let (claim, proof) = proof_with_direct_obligations(stark, c);
+        let record = bfe!(DEFERRING_RECORD);
+        let snippet = StarkVerify::new_with_static_layout(stark).deferring_air();
+        let mut non_determinism = NonDeterminism::default();
+        snippet.update_nondeterminism(&mut non_determinism, &proof, &claim);
+        let proof_hints_pointer =
+            write_proof_and_hints(&snippet, &mut non_determinism.ram, &proof, &claim);
+        let (claim_pointer, claim_size) =
+            insert_claim_into_static_memory(&mut non_determinism.ram, &claim);
+        let stack = [
+            snippet.init_stack_for_isolated_run(),
+            vec![claim_pointer, bfe!(0), proof_hints_pointer, record],
+        ]
+        .concat();
+        let code = snippet.link_for_isolated_run_populated_static_memory(claim_size);
+        let program =
+            crate::test_helpers::prepend_program_with_stack_setup(&stack, &Program::new(&code));
+        let profile = crate::generate_full_profile(
+            &snippet.entrypoint(),
+            program,
+            &PublicInput::default(),
+            &non_determinism,
+        );
+        println!("{profile}");
+    }
+
     /// The address of the record of [`run_deferring_verifier`].
-    const DEFERRING_RECORD: u64 = 1 << 40;
+    pub(crate) const DEFERRING_RECORD: u64 = 1 << 40;
 
     #[macro_rules_attr::apply(test)]
     fn deferred_checks_hold_in_the_circuit() {
@@ -2341,7 +2374,10 @@ pub mod tests {
 
     /// A proof of 11 direct obligations of widths 1 to 11, see
     /// [`direct_obligations_of_every_row_length_modulo_the_rate`].
-    fn proof_with_direct_obligations(stark: Stark, correction_terms: usize) -> (Claim, Proof) {
+    pub(crate) fn proof_with_direct_obligations(
+        stark: Stark,
+        correction_terms: usize,
+    ) -> (Claim, Proof) {
         let mut rng = StdRng::seed_from_u64(0x0b2);
         let widths = 1..=11_u32;
         let (zeta, eta) = (rng.random::<XFieldElement>(), rng.random());
