@@ -107,7 +107,8 @@ impl BasicSnippet for VerifyTableRows {
             .flat_map(|chunk| triton_asm!(write_mem {chunk.len()}))
             .collect_vec();
         let copy_last_words = if r == 0 {
-            triton_asm!(push { buffer })
+            // _ g g g g p
+            triton_asm!(place 4 push { buffer })
         } else {
             triton_asm!(
                 // _ g g g g p

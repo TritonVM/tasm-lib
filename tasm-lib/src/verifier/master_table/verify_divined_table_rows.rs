@@ -1,7 +1,8 @@
 //! Verification of main and auxiliary table rows that arrive as secret input,
-//! with `x_absorb_horner3`.
+//! with `b_absorb_horner10` and `x_absorb_horner3`.
 
 use triton_vm::prelude::*;
+use triton_vm::stark::MAIN_LEAF_WORDS;
 use triton_vm::table::master_table::MasterAuxTable;
 use triton_vm::table::master_table::MasterMainTable;
 use triton_vm::table::master_table::merkle_leaf_layout;
@@ -15,12 +16,15 @@ use crate::verifier::master_table::verify_table_rows::ColumnType;
 /// Like [`VerifyTableRows`](super::verify_table_rows::VerifyTableRows) for the
 /// main or the auxiliary table, but each row's leaf words come from secret
 /// input, as [`secret_input_for_rows`] lays them out, and are hashed with
-/// `x_absorb_horner3`, which also batches them at α, the extension field
-/// element at `alpha_address`.
+/// `b_absorb_horner10` (main) or `x_absorb_horner3` (auxiliary), which also
+/// batch them at α, the extension field element at `alpha_address`.
 ///
-/// For the main table, the batched value of a row, `Σ_k e_k·α^k` over the
-/// packed elements `e_k` of the row, overwrites the first three words of the
-/// row's slot in the list `*table_rows`. For the auxiliary table, the
+/// For the main table, the accumulator starts at the extension field element
+/// at `main_start_address`, [`main_accumulator_start`], and the batched value
+/// of a row, `Σ_j m_j·α^(L - 1 - j)` for L = [`MAIN_LEAF_WORDS`], overwrites
+/// the first three words of the row's slot in the list `*table_rows`.
+///
+/// [`main_accumulator_start`]: triton_vm::stark::main_accumulator_start For the auxiliary table, the
 /// accumulator starts from that value in the slot of the same index in the
 /// list `*main_rows`, so that the value left in the auxiliary row's slot is
 /// the batched value of both rows. The rows in the slots are never read.
@@ -28,6 +32,7 @@ use crate::verifier::master_table::verify_table_rows::ColumnType;
 pub struct VerifyDivinedTableRows {
     pub column_type: ColumnType,
     pub alpha_address: BFieldElement,
+    pub main_start_address: BFieldElement,
 }
 
 /// The largest Merkle tree height that [`VerifyDivinedTableRows`] accepts.
@@ -46,21 +51,34 @@ impl VerifyDivinedTableRows {
         matches!(self.column_type, ColumnType::Aux)
     }
 
-    /// The number of `x_absorb_horner3` per row.
+    /// The number of absorptions per row.
     fn num_chunks(&self) -> usize {
-        merkle_leaf_layout(self.row_size()).len().div_ceil(RATE)
+        if self.is_aux() {
+            merkle_leaf_layout(self.row_size()).len().div_ceil(RATE)
+        } else {
+            MAIN_LEAF_WORDS / RATE
+        }
     }
 }
 
 /// The secret input that [`VerifyDivinedTableRows`] reads for the given rows,
 /// each given as its words: per row, the first chunk of 10 words of the
 /// padded leaf, reversed, for `divine 5 divine 5`; the other chunks in order,
-/// for `x_absorb_horner3`; and 10 zeros, which the last `x_absorb_horner3`
-/// divines.
-pub fn secret_input_for_rows(rows: &[Vec<BFieldElement>]) -> Vec<BFieldElement> {
+/// for the absorbing instruction; and 10 zeros, which the last one divines.
+pub fn secret_input_for_rows(
+    rows: &[Vec<BFieldElement>],
+    column_type: ColumnType,
+) -> Vec<BFieldElement> {
     let mut tokens = vec![];
     for row in rows {
-        let words = [merkle_leaf_words(row), vec![bfe!(1)]].concat();
+        let words = match column_type {
+            ColumnType::Main => {
+                let mut words = [row.clone(), vec![bfe!(1)]].concat();
+                words.resize(MAIN_LEAF_WORDS, bfe!(0));
+                words
+            }
+            _ => [merkle_leaf_words(row), vec![bfe!(1)]].concat(),
+        };
         let mut chunks = words.chunks(RATE);
         tokens.extend(chunks.next().unwrap().iter().rev());
         for chunk in chunks {
@@ -100,7 +118,11 @@ impl BasicSnippet for VerifyDivinedTableRows {
     fn code(&self, _: &mut Library) -> Vec<LabelledInstruction> {
         let entrypoint = self.entrypoint();
         let size = self.row_size();
-        let absorb = vec![triton_instr!(x_absorb_horner3); self.num_chunks()];
+        let absorb = if self.is_aux() {
+            vec![triton_instr!(x_absorb_horner3); self.num_chunks()]
+        } else {
+            vec![triton_instr!(b_absorb_horner10); self.num_chunks()]
+        };
 
         // The loop invariant, with `*main_acc` for the auxiliary table only:
         // _ num_leaves *mtr *fri [*main_acc] [α] *rows_end *row [mt_root]
@@ -118,7 +140,7 @@ impl BasicSnippet for VerifyDivinedTableRows {
                 place {13}
             )
         } else {
-            triton_asm!(push 0 push 0 push 0)
+            triton_asm!(push {self.main_start_address + bfe!(2)} read_mem 3 pop 1)
         };
         let lift_alpha = triton_asm![pick 9; 3];
         let lower_alpha = triton_asm![place 9; 3];

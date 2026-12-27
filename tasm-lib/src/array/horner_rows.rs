@@ -14,6 +14,7 @@ use triton_vm::prelude::*;
 use triton_vm::table::master_table::MasterAuxTable;
 use triton_vm::table::master_table::MasterMainTable;
 
+use triton_vm::stark::MAIN_LEAF_WORDS;
 use triton_vm::stark::MAIN_WEIGHT_SHIFT;
 
 use crate::data_type::ArrayType;
@@ -53,15 +54,19 @@ fn ext_head(len: usize) -> Vec<LabelledInstruction> {
     }
 }
 
-/// The slot of the weights region that holds α^S, for S =
-/// [`MAIN_WEIGHT_SHIFT`], the exponent of the weight of the first packed main
-/// element; see [`write_main_weight_shift`].
+/// The slot of the weights region that holds α^(S + L - 1), for S =
+/// [`MAIN_WEIGHT_SHIFT`] and L = [`MAIN_LEAF_WORDS`], the weight of main
+/// column 0; see [`write_leaf_weights`].
 pub const MAIN_SHIFT_SLOT: usize = 4;
 
+/// The first of the slots of the weights region that hold β, β² and β³, for
+/// β = α⁻¹, followed by a scratch slot; see [`write_leaf_weights`].
+pub const INVERSE_POWERS_SLOT: usize = 5;
+
 /// The batched value of an out-of-domain main row and auxiliary row, with the
-/// weights of [`batching_weights`]: `Σ_j aux_j·α^j + α^S·Σ_k α^k·(m_3k +
-/// x·m_(3k+1) + x²·m_(3k+2))`, for S = [`MAIN_WEIGHT_SHIFT`]. It needs α^S in
-/// slot [`MAIN_SHIFT_SLOT`] of `*ws`.
+/// weights of [`batching_weights`]: `Σ_j aux_j·α^j + α^(S + L - 1)·Σ_j
+/// main_j·α^-j`, for S = [`MAIN_WEIGHT_SHIFT`] and L = [`MAIN_LEAF_WORDS`].
+/// It needs the slots that [`write_leaf_weights`] writes.
 ///
 /// ```text
 /// BEFORE: _ *aux *main *ws
@@ -99,36 +104,22 @@ impl BasicSnippet for HornerOfTwoRows {
 
         let aux_steps = vec![triton_instr!(x_horner3); NUM_AUX / 3];
         let main_steps = vec![triton_instr!(x_horner3); NUM_MAIN / 3];
-        // `_ *main → _ [acc] p`: the highest packed element, which has the
-        // `NUM_MAIN % 3` last columns, and the address of the last word of
-        // the remaining columns
-        let last_word = 3 * NUM_MAIN - 1;
-        let main_head = match NUM_MAIN % 3 {
-            0 => triton_asm!(addi {last_word} push 0 push 0 push 0 pick 3),
-            1 => triton_asm!(addi {last_word} read_mem 3),
-            _ => triton_asm!(
-                addi {last_word} read_mem 3 place 3
-                push 0 push 1 push 0 xx_mul
-                pick 3 read_mem 3 place 6
-                xx_add pick 3
-            ),
-        };
+        // `_ *ws → _ g g g [β³] [β²] [β]`, like `push_scratch_and_powers`
+        let push_scratch_and_inverse_powers = triton_asm!(
+            addi {3 * (INVERSE_POWERS_SLOT + 3) + 2} read_mem 5 read_mem 5 read_mem 2 pop 1
+        );
 
         triton_asm!(
             {self.entrypoint()}:
                 // _ *aux *main *ws
                 dup 1 dup 1
-                push 0 push 0 push 0 pick 3
-                addi 2 read_mem 3 pop 1
-                push 1 push 0 push 0
-                push 0 push 1 push 0
-                // _ *aux *main *ws *main g g g [α] [x²] [x]
+                {&push_scratch_and_inverse_powers}
                 pick 12
-                {&main_head}
+                {&ext_head(NUM_MAIN)}
                 {&main_steps}
                 pop 1
                 {&drop_powers()}
-                // _ *aux *main *ws [Σ_k α^k·e_k]
+                // _ *aux *main *ws [Σ_j main_j·β^j]
                 dup 3 addi {3 * MAIN_SHIFT_SLOT + 2} read_mem 3 pop 1 xx_mul
                 // _ *aux *main *ws [T]
                 dup 5 dup 4
@@ -146,17 +137,13 @@ impl BasicSnippet for HornerOfTwoRows {
     }
 }
 
-/// `_ *ws → _ *ws`, with α in slot 0: writes α^S to slot [`MAIN_SHIFT_SLOT`],
-/// for S = [`MAIN_WEIGHT_SHIFT`], by square-and-multiply.
-pub fn write_main_weight_shift() -> Vec<LabelledInstruction> {
-    let exponent = MAIN_WEIGHT_SHIFT;
-    let bits = (0..exponent.ilog2())
+/// `_ [x] → _ [x^exponent]`, by square-and-multiply.
+fn pow_top(exponent: usize) -> Vec<LabelledInstruction> {
+    let steps = (0..exponent.ilog2())
         .rev()
-        .map(|i| (exponent >> i) & 1 == 1);
-    let steps = bits
-        .flat_map(|bit| {
+        .flat_map(|i| {
             let square = triton_asm!(dup 2 dup 2 dup 2 xx_mul);
-            if bit {
+            if (exponent >> i) & 1 == 1 {
                 [square, triton_asm!(dup 5 dup 5 dup 5 xx_mul)].concat()
             } else {
                 square
@@ -164,14 +151,39 @@ pub fn write_main_weight_shift() -> Vec<LabelledInstruction> {
         })
         .collect::<Vec<_>>();
     triton_asm!(
+        dup 2 dup 2 dup 2
+        {&steps}
+        pick 5 pick 5 pick 5 pop 3
+    )
+}
+
+/// `_ *ws → _ *ws`, with α in slot 0: writes α^(S + L - 1) to slot
+/// [`MAIN_SHIFT_SLOT`], for S = [`MAIN_WEIGHT_SHIFT`] and L =
+/// [`MAIN_LEAF_WORDS`]; β, β² and β³, for β = α⁻¹, to the slots from
+/// [`INVERSE_POWERS_SLOT`] on; and [`main_accumulator_start`] to
+/// `main_start`.
+pub fn write_leaf_weights(main_start: BFieldElement) -> Vec<LabelledInstruction> {
+    let shift = MAIN_WEIGHT_SHIFT + MAIN_LEAF_WORDS - 1;
+    let slot = |s: usize| 3 * s;
+    triton_asm!(
         // _ *ws
         dup 0 addi 2 read_mem 3 pop 1
-        dup 2 dup 2 dup 2
-        // _ *ws [α] [α]
-        {&steps}
-        // _ *ws [α] [α^S]
-        dup 6 addi {3 * MAIN_SHIFT_SLOT} write_mem 3 pop 1
-        pop 3
+        {&pow_top(shift)}
+        dup 3 addi {slot(MAIN_SHIFT_SLOT)} write_mem 3 pop 1
+        dup 0 addi 2 read_mem 3 pop 1 x_invert
+        // _ *ws [β]
+        dup 2 dup 2 dup 2 dup 6 addi {slot(INVERSE_POWERS_SLOT)} write_mem 3 pop 1
+        dup 2 dup 2 dup 2 dup 2 dup 2 dup 2 xx_mul
+        // _ *ws [β] [β²]
+        dup 2 dup 2 dup 2 dup 9 addi {slot(INVERSE_POWERS_SLOT + 1)} write_mem 3 pop 1
+        xx_mul
+        // _ *ws [β³]
+        dup 3 addi {slot(INVERSE_POWERS_SLOT + 2)} write_mem 3 pop 1
+        dup 0 addi 2 read_mem 3 pop 1 x_invert
+        {&pow_top(MasterMainTable::NUM_COLUMNS + 1)}
+        push -1 xb_mul
+        // _ *ws [−β^(NUM_MAIN + 1)]
+        push {main_start} write_mem 3 pop 1
     )
 }
 
@@ -286,8 +298,18 @@ mod tests {
     }
 
     fn alpha_ram(ws: u64, alpha: XFieldElement, ram: &mut HashMap<BFieldElement, BFieldElement>) {
-        let shift = alpha.mod_pow_u32(MAIN_WEIGHT_SHIFT as u32);
-        let powers = [alpha, alpha * alpha, alpha * alpha * alpha, xfe!(0), shift];
+        let shift = alpha.mod_pow_u32((MAIN_WEIGHT_SHIFT + MAIN_LEAF_WORDS - 1) as u32);
+        let beta = alpha.inverse();
+        let powers = [
+            alpha,
+            alpha * alpha,
+            alpha * alpha * alpha,
+            xfe!(0),
+            shift,
+            beta,
+            beta * beta,
+            beta * beta * beta,
+        ];
         for (slot, p) in powers.into_iter().enumerate() {
             for (i, c) in p.coefficients.into_iter().enumerate() {
                 ram.insert(bfe!(ws + 3 * slot as u64 + i as u64), c);
@@ -366,21 +388,36 @@ mod tests {
     }
 
     #[test]
-    fn main_weight_shift_is_written() {
+    fn leaf_weights_are_written() {
         let x = xfe!([7, 11, 13]);
-        let ws = 1000_u64;
+        let (ws, start) = (1000_u64, 3000_u64);
         let mut ram = HashMap::new();
         for (i, c) in x.coefficients.into_iter().enumerate() {
             ram.insert(bfe!(ws + i as u64), c);
         }
+        let read = |a: u64| triton_asm!(push {a + 2} read_mem 3 pop 1);
         let code = [
             triton_asm!(push { ws }),
-            write_main_weight_shift(),
-            triton_asm!(pop 1 push {ws + 3 * MAIN_SHIFT_SLOT as u64 + 2} read_mem 3 pop 1 halt),
+            write_leaf_weights(bfe!(start)),
+            triton_asm!(pop 1),
+            read(ws + 3 * MAIN_SHIFT_SLOT as u64),
+            read(ws + 3 * INVERSE_POWERS_SLOT as u64 + 6),
+            read(start),
+            triton_asm!(halt),
         ]
         .concat();
-        let shift = x.mod_pow_u32(MAIN_WEIGHT_SHIFT as u32);
-        assert_eq!(shift.coefficients.to_vec(), run(code, ram));
+        let program = Program::new(&code);
+        let mut vm = VMState::new(
+            program,
+            PublicInput::default(),
+            NonDeterminism::default().with_ram(ram),
+        );
+        vm.run().unwrap();
+        let top = |o: usize| xfe!([vm.op_stack[o], vm.op_stack[o + 1], vm.op_stack[o + 2]]);
+        let shift = x.mod_pow_u32((MAIN_WEIGHT_SHIFT + MAIN_LEAF_WORDS - 1) as u32);
+        assert_eq!(triton_vm::stark::main_accumulator_start(x), top(0));
+        assert_eq!(x.inverse() * x.inverse() * x.inverse(), top(3));
+        assert_eq!(shift, top(6));
     }
 
     #[test]

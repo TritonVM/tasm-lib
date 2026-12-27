@@ -17,7 +17,7 @@ use super::master_table::air_constraint_evaluation::MemoryLayout;
 use crate::arithmetic::bfe::primitive_root_of_unity::PrimitiveRootOfUnity;
 use crate::array::horner_evaluation::HornerEvaluation;
 use crate::array::horner_rows::{
-    HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_main_weight_shift, write_powers,
+    HornerOfTwoRows, HornerOfXfes, write_alpha_powers, write_leaf_weights, write_powers,
     write_powers_times_top,
 };
 use crate::array::inner_product_of_xfes::InnerProductOfXfes;
@@ -288,7 +288,7 @@ impl StarkVerify {
             .collect::<Vec<_>>();
         let main_tree_auth_paths = extract_paths(
             indices.clone(),
-            main_words.iter().map(|w| merkle_leaf(w)).collect(),
+            main_words.iter().map(|w| Tip5::hash_varlen(w)).collect(),
             tree_height,
             main_authentication_structure,
         );
@@ -353,8 +353,8 @@ impl StarkVerify {
             stir_hints,
             proof_stream.sponge,
             [
-                secret_input_for_rows(&main_words),
-                secret_input_for_rows(&aux_words),
+                secret_input_for_rows(&main_words, ColumnType::Main),
+                secret_input_for_rows(&aux_words, ColumnType::Aux),
             ]
             .concat(),
         )
@@ -498,6 +498,7 @@ impl BasicSnippet for StarkVerify {
         const R_SLOT: usize =
             QUOT_SLOT + NUM_RANDOMIZED_QUOTIENT_SEGMENTS + NUM_DEEP_CODEWORD_COMPONENTS;
         let leaf_alpha = library.kmalloc(EXTENSION_DEGREE as u32);
+        let main_start = library.kmalloc(EXTENSION_DEGREE as u32);
         let beqd_powers = [
             write_powers(
                 2,
@@ -524,7 +525,7 @@ impl BasicSnippet for StarkVerify {
             ),
             write_powers_times_top(1, R_SLOT, NUM_QUOTIENT_SEGMENTS),
             write_alpha_powers(),
-            write_main_weight_shift(),
+            write_leaf_weights(main_start.write_address()),
             triton_asm!(
                 dup 0 addi 2 read_mem 3 pop 1
                 push {leaf_alpha.write_address()} write_mem 3 pop 1
@@ -534,10 +535,12 @@ impl BasicSnippet for StarkVerify {
         let verify_main_table_rows = library.import(Box::new(VerifyDivinedTableRows {
             column_type: ColumnType::Main,
             alpha_address: leaf_alpha.write_address(),
+            main_start_address: main_start.write_address(),
         }));
         let verify_aux_table_rows = library.import(Box::new(VerifyDivinedTableRows {
             column_type: ColumnType::Aux,
             alpha_address: leaf_alpha.write_address(),
+            main_start_address: main_start.write_address(),
         }));
         let verify_quotient_segments = library.import(Box::new(VerifyTableRows {
             column_type: ColumnType::Quotient,
