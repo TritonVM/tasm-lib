@@ -668,20 +668,21 @@ verifiers compute the factor of the degree correction as
 In the obligation rounds, the tasm verifier computes these quotients in
 this form. In the main loop, `term_all` computes the term κ·G·Σᵢ wᵢ(U − Vᵢ)/(x − xᵢ)
 of a column, with G the factor of the degree correction, as
-G·Σᵢ (Σₗ cᵢ,ₗ·uₗ + nᵢ)/(x − xᵢ), where `prepare_loop` computes
-cᵢ,ₗ = κ·wᵢ·τ^l and nᵢ = −κ·wᵢ·Vᵢ once, after the last challenge. This
-is the same sum, expanded, and `term_points` evaluates the inner sum with
+G·Σᵢ (cᵢ·U + nᵢ)/(x − xᵢ), where `prepare_loop` computes
+cᵢ = κ·wᵢ and nᵢ = −κ·wᵢ·Vᵢ once, after the last challenge, and the
+opening of the row has left U in the first three words of the row's slot
+(O4). This is the same sum, and `term_points` evaluates cᵢ·U with
 `xx_dot_step`. It multiplies by G only if e ≠ 1, since G = 1 for e = 1.
 
 If every column has e = 1, and the columns have fewer than 2^16 points
 together, `kappas` sets `v_fast`, and the tasm verifier sums the terms of all
 columns by point instead. `groups_build` puts each point p of the columns in
 one group, with the sum N_p of the nᵢ of all pairs (column, i) with xᵢ = p.
-After the openings of a column, `dot_column` adds Σₗ cᵢ,ₗ·u_{q,l} to the
+After the openings of a column, `dot_column` adds cᵢ·U_q to the
 entry A_p\[q\] of its group for every query q; the first column of a group
 starts from N_p instead, so every entry is written before it is read. In
 the main loop, `term_groups` adds A_p\[q\]/(x − p) for each group. This is
-Σ_p Σ_{xᵢ = p} (Σₗ cᵢ,ₗ·uₗ + nᵢ)/(x − p), the sum of the terms of all
+Σ_p Σ_{xᵢ = p} (cᵢ·U + nᵢ)/(x − p), the sum of the terms of all
 columns, in another order.
 
 **The queries.** Let q be a queried index of L, with x = ω^q on L relabeled
@@ -697,7 +698,7 @@ same order.
 | O1 | Each obligation is well formed. | `Obligation::is_well_formed`, `PlanError::Malformed` | `plan_loop`: `lt`, `eq` and `assert` (710); `plan_loop` checks that c ≠ 0 and `points_loop` that no point lies in L, by the power x^|L| for a point in the base field only, since L lies in the base field, and the number of values must equal c·m (710). Both verifiers check that the points are distinct later, where V₁ computes the barycentric weights in `weights` (710), which take quadratic time: in the direct batch, after its three challenges, and in an obligation round, after the rows. The check log₂\|L\| ≥ 1 only keeps the exponent of \|L\|/2 defined: 1 ≤ m ≤ d − 2 ≤ \|L\|/2 − 2 implies log₂\|L\| ≥ 3. Both verifiers check each obligation completely, well-formedness apart from repeated points before support and the bound on proof size, before the next, so they report the same error for the first obligation that fails. |
 | O2 | There are at most `MAX_NUM_OBLIGATIONS` obligations, each obligation that is not direct is supported, and the bounds on proof size hold. | `ObligationPlan::new`, `PlanError::Unsupported` | `plan`: `lt` and `assert` (711), so that the columns and the plan fit below the bump allocator, as compile-time assertions check; `plan_round`: `assert` (711); `fits`: `split`, `lt` and `assert` (711) |
 | O3 | The numbers of out-of-domain values, of values of an obligation round and of openings are right. | `IncorrectNumberOfObligationValues` | `eq assert` (712) |
-| O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | For the rows of the rounds, `verify_leaf` hashes the row with `HashVarlen`, as `Obligation::leaf` does; for the openings of the committed words of width w ≤ 10, the loop `leaf_w{w}` absorbs the ⌊3w/10⌋ full chunks from memory and the last 3w mod 10 words with the padding of `hash_varlen` from the stack; for wider rows, the loop `leaf_loop_r` for the length r of the row modulo the rate does the same with a buffer. Both give the digest of `hash_varlen`. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. Both verifiers authenticate the rows of the rounds after the last challenge and after the rows of the three tables, first those of the rounds in order, then the openings of the committed words: V₁ in `openings_label`, the Rust verifier in `ObligationCheck::read_openings`. |
+| O4 | The opened values are in the trees of the obligations, of the words g of the rounds and of the committed words. | `ObligationAuthenticationFailure` | `Obligation::leaf` hashes the words of `merkle_leaf_layout`: the entries of the row from the last, three to a chunk of 10 words with a zero last word, after leading zeros that fill the first chunk. For the rows of the rounds, `leaf_hash` writes these words to a buffer, from the row in memory, and absorbs it. For the openings of the committed words, the loop `leaf_c{C}` for the C = ⌈c/3⌉ chunks of a leaf divines its words and absorbs them with `x_absorb_horner3`, which also computes U = Σₗ τ^l·uₗ by Horner's rule at τ, since the entry l is the coefficient of τ^l; the rows of the proof in memory are not read, and U overwrites the first three words of the row's slot. Both give the digest of `hash_varlen` of these words. A loop of `merkle_step` computes the root, and `assert_vector` (713) compares it with the root from the claim or the proof. Both verifiers authenticate the rows of the rounds after the last challenge and after the rows of the three tables, first those of the rounds in order, then the openings of the committed words: V₁ in `openings_label`, the Rust verifier in `ObligationCheck::read_openings`. |
 | O5 | C16 with the obligation term: f₀(x) = y(x) + Σ_b ξ^(b+1)·h_b(x) | `ObligationCheck::value` in the linear combination | `term_all` before `assert_top_two_xfes_eq` (230, 231, 232) |
 
 | # | Rust panic | tasm |

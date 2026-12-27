@@ -328,10 +328,20 @@ impl BasicSnippet for PlonkChecks {
         let pow = library.import(Box::new(crate::arithmetic::xfe::mod_pow_u32::XfeModPowU32));
         // the descriptor at hand and the first descriptor, and the fields of
         // the region at hand
-        let words = library.kmalloc(9).write_address();
+        let words = library.kmalloc(10).write_address();
         let word = |i: u64| words + bfe!(i);
-        let [cur, end, kind, deficit, filled, ptr, num_steps, end1, end4] =
-            std::array::from_fn(|i| word(i as u64));
+        let [
+            cur,
+            end,
+            kind,
+            deficit,
+            filled,
+            ptr,
+            num_steps,
+            end1,
+            end4,
+            end16,
+        ] = std::array::from_fn(|i| word(i as u64));
         let mut b = Builder {
             code: String::new(),
             depth: 0,
@@ -455,13 +465,17 @@ impl BasicSnippet for PlonkChecks {
                        swap 1 push {num_steps} write_mem 1 pop 1
                        call {head}
                        pop 1
-                       // _ g g g [r³] [r²] [r] [acc] *p: single steps to end1, then
-                       // four at a time to end4. The instruction overwrites the g's.
-                       push 4 push {num_steps} read_mem 1 pop 1 div_mod
-                       push -{step} mul dup 2 add push {end1} write_mem 1 pop 1
+                       // _ g g g [r³] [r²] [r] [acc] *p: single steps to end1, four
+                       // at a time to end4, then 16 at a time to end16. The
+                       // instruction overwrites the g's.
+                       push 16 push {num_steps} read_mem 1 pop 1 div_mod
+                       push 4 swap 1 div_mod
+                       push -{step} mul dup 3 add push {end1} write_mem 1 pop 1
                        push -{step4} mul push {end1} read_mem 1 pop 1 add push {end4} write_mem 1 pop 1
+                       push -{step16} mul push {end4} read_mem 1 pop 1 add push {end16} write_mem 1 pop 1
                        call {body1}
                        call {body4}
+                       call {body16}
                        pop 1
                        return
                      {head}:
@@ -476,14 +490,22 @@ impl BasicSnippet for PlonkChecks {
                        recurse
                      {body4}:
                        dup 0 push {end4} read_mem 1 pop 1 eq skiz return
-                       {horner} {horner} {horner} {horner}
+                       {horner4}
+                       recurse
+                     {body16}:
+                       dup 0 push {end16} read_mem 1 pop 1 eq skiz return
+                       {horner16}
                        recurse
                     ",
                     region = l("region"),
                     head = l("head"),
                     body1 = l("body1"),
                     body4 = l("body4"),
+                    body16 = l("body16"),
                     step4 = 4 * step,
+                    step16 = 16 * step,
+                    horner4 = format!("{horner} ").repeat(4),
+                    horner16 = format!("{horner} ").repeat(16),
                 )
             })
             .join("\n");

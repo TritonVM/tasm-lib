@@ -341,9 +341,27 @@ impl StarkVerify {
             quot_authentication_structure,
         );
 
-        // obligations: the paths of the openings of the committed words
+        // obligations: the paths of the openings of the committed words, and
+        // their rows, column by column, as secret input
+        let mut opened_rows = vec![];
         let opening_paths = obligation_check.map_or(vec![], |check| {
-            paths(check.read_openings(&mut proof_stream, &indices).unwrap().1)
+            let mut items = proof_stream.clone();
+            let openings = check.read_openings(&mut proof_stream, &indices).unwrap().1;
+            for _ in &openings {
+                let values = items
+                    .dequeue()
+                    .unwrap()
+                    .try_into_obligation_values()
+                    .unwrap();
+                items.dequeue().unwrap();
+                let width = values.len() / indices.len();
+                opened_rows.extend(
+                    values
+                        .chunks(width)
+                        .map(|row| row.iter().flat_map(|x| x.coefficients).collect::<Vec<_>>()),
+                );
+            }
+            paths(openings)
         });
 
         let stark_digests = [
@@ -363,6 +381,7 @@ impl StarkVerify {
             [
                 secret_input_for_rows(&main_words, ColumnType::Main),
                 secret_input_for_rows(&aux_words, ColumnType::Aux),
+                secret_input_for_rows(&opened_rows, ColumnType::Aux),
             ]
             .concat(),
         )
@@ -2459,17 +2478,16 @@ pub mod tests {
         let bad_proof = Proof::from(&proof_stream);
         assert!(stark.verify(&claim, &bad_proof).is_err());
 
-        // the honest nondeterminism, with the changed proof in memory
+        // The tasm verifier reads the opened rows from secret input, the
+        // last 10 words of which the last absorption only divines: change
+        // the last word of the last opened row's leaf.
         let snippet = StarkVerify::new_with_static_layout(stark);
         let mut non_determinism = NonDeterminism::default();
         snippet.update_nondeterminism(&mut non_determinism, &proof, &claim);
+        let len = non_determinism.individual_tokens.len();
+        non_determinism.individual_tokens[len - tip5::RATE - 1] += bfe!(1);
         let proof_hints_pointer =
             write_proof_and_hints(&snippet, &mut non_determinism.ram, &proof, &claim);
-        encode_to_memory(
-            &mut non_determinism.ram,
-            FIRST_NON_DETERMINISTICALLY_INITIALIZED_MEMORY_ADDRESS,
-            &bad_proof,
-        );
         let (claim_pointer, claim_size) =
             insert_claim_into_static_memory(&mut non_determinism.ram, &claim);
         let stack = [
