@@ -727,6 +727,76 @@ impl BasicSnippet for StarkVerify {
             vec![]
         };
 
+        // ponytail: prototype only. With DEEP_DEFER set, the main loop skips
+        // the DEEP quotients, the division by the obligation points and the
+        // comparison with the revealed value, which a PLONK circuit would do.
+        // It only batches the opened rows, which doubles as reading them, and
+        // stores the value in a buffer; after the loop, `x_horner3` absorbs
+        // the buffer and the quotient-segment rows, as V₂ would pass them to
+        // the circuit. Accepts any proof; for row counts only.
+        let deep_defer = std::env::var("DEEP_DEFER").is_ok();
+        let deep_buffer = library.kmalloc(3 * 1024);
+        let deep_cursor = library.kmalloc(1);
+        let deep_stop = library.kmalloc(1);
+        let absorb_region_label = format!("{entrypoint}_deep_absorb_region");
+        let xh_loop_label = format!("{entrypoint}_deep_xh_loop");
+        let deep_absorb = triton_asm!(
+            // _ *start len → _
+            {absorb_region_label}:
+                dup 0 addi 26 push 27 swap 1 div_mod pop 1
+                push -27 mul
+                place 2 add addi -1
+                dup 0 pick 2 add push {deep_stop.write_address()} write_mem 1 pop 1
+                push 0 push 0 push 0
+                push 3 push 5 push 7 push 9 push 11 push 13 push 15 push 17 push 19
+                push 0 push 0 push 0
+                pick 15
+                call {xh_loop_label}
+                pop 5 pop 5 pop 5 pop 1
+                return
+
+            {xh_loop_label}:
+                dup 0 push {deep_stop.read_address()} read_mem 1 pop 1 eq skiz return
+                x_horner3 x_horner3 x_horner3
+                recurse
+        );
+        let deferred_main_loop_body = triton_asm!(
+            // _ fri_gen domain_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_idx *beqd_ws *oodpnts
+            dup 5 dup 5 dup 3
+            call {inner_product_three_rows_with_weights_bfe_main}
+            push {deep_cursor.read_address()} read_mem 1 pop 1
+            write_mem 3
+            push {deep_cursor.write_address()} write_mem 1 pop 1
+            pick 5 addi {-bfe!(EXTENSION_DEGREE * MasterAuxTable::NUM_COLUMNS)} place 5
+            pick 4 addi {-bfe!(MasterMainTable::NUM_COLUMNS)} place 4
+            pick 3 addi {-bfe!(NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE)} place 3
+            pick 2 addi {-bfe!(1 + EXTENSION_DEGREE)} place 2
+        );
+        // _ fri_gen domain_offset *etrow_end *etrow_end *btrows_elem *qseg_elem *fri_revealed_elem *beqd_ws *oodpnts
+        let after_main_loop = if deep_defer {
+            let qrow = NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE;
+            triton_asm!(
+                // the quotient-segment rows, 12 words per query
+                dup 3 addi {qrow}
+                push {deep_cursor.read_address()} read_mem 1 pop 1
+                push {-deep_buffer.write_address()} add
+                push {NUM_RANDOMIZED_QUOTIENT_SEGMENTS} mul
+                call {absorb_region_label}
+                // the batched opened rows, 3 words per query
+                push {deep_buffer.write_address()}
+                push {deep_cursor.read_address()} read_mem 1 pop 1
+                push {-deep_buffer.write_address()} add
+                call {absorb_region_label}
+            )
+        } else {
+            vec![]
+        };
+        let before_main_loop = if deep_defer {
+            triton_asm!(push {deep_buffer.write_address()} push {deep_cursor.write_address()} write_mem 1 pop 1)
+        } else {
+            vec![]
+        };
+
         let main_loop_label = format!("{entrypoint}_main_loop");
         let main_loop_body = triton_asm!(
             //                                                        (u32, XFieldElement)
@@ -939,6 +1009,16 @@ impl BasicSnippet for StarkVerify {
                 {&main_loop_body}
                 recurse_or_return
         );
+        let main_loop = if deep_defer {
+            triton_asm!(
+                {main_loop_label}:
+                    {&deferred_main_loop_body}
+                    recurse_or_return
+                {&deep_absorb}
+            )
+        } else {
+            main_loop
+        };
 
         triton_asm!(
             {entrypoint}:
@@ -1516,8 +1596,10 @@ impl BasicSnippet for StarkVerify {
                 place 6
                 // _ fri_gen domain_offset *etrow_end *etrows_last_elem *btrows_last_elem *qseg_elems_last_elem *fri_revealed_last_elem *beqd_ws *oodpnts
 
+                {&before_main_loop}
                 call {main_loop_label}
                 // _ fri_gen domain_offset *etrow_end *etrow_end *btrows_elem *qseg_elem *fri_revealed_elem *beqd_ws *oodpnts
+                {&after_main_loop}
 
                 /* Cleanup stack */
                 pop 5 pop 4

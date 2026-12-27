@@ -1717,6 +1717,7 @@ mod tests {
         // exclusive cycles and RAM rows per subroutine
         let mut vm_state = VMState::new(program.clone(), PublicInput::default(), nondeterminism);
         let mut counts = HashMap::<String, (u64, u64)>::new();
+        let mut op_stack_rows = 0_u64;
         let mut ops = HashMap::<String, u64>::new();
         let mut segment = 0;
         while !vm_state.halting {
@@ -1770,13 +1771,18 @@ mod tests {
             let entry = counts.entry(callee).or_default();
             entry.0 += 1;
             entry.1 += ram_rows;
-            vm_state.step().unwrap();
+            op_stack_rows += vm_state
+                .step()
+                .unwrap()
+                .iter()
+                .filter(|call| matches!(call, triton_vm::vm::CoProcessorCall::OpStack(_)))
+                .count() as u64;
         }
         let (cycles, ram): (u64, u64) = (
             counts.values().map(|c| c.0).sum(),
             counts.values().map(|c| c.1).sum(),
         );
-        println!("total: {cycles} cycles, {ram} RAM rows");
+        println!("total: {cycles} cycles, {ram} RAM rows, {op_stack_rows} OpStack rows");
         for (name, c) in ops.iter().sorted_by_key(|(_, c)| std::cmp::Reverse(**c)) {
             println!("op {c:>8} {name}");
         }
