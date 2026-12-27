@@ -782,12 +782,14 @@ impl BasicSnippet for StarkVerify {
         );
         let deferred_main_loop_body = triton_asm!(
             // _ fri_gen domain_offset *etrow_end *etrow *btrow *qseg_elem *fri_revealed_idx *beqd_ws *oodpnts
-            dup 5 dup 5 dup 3
-            call {inner_product_three_rows_with_weights_bfe_main}
+            // the batched value of both rows, which the row verification
+            // left in the first words of the auxiliary row's slot
+            pick 5 addi 2 read_mem 3
+            addi {1 - (EXTENSION_DEGREE * MasterAuxTable::NUM_COLUMNS) as i64}
+            place 8
             push {deep_cursor.read_address()} read_mem 1 pop 1
             write_mem 3
             push {deep_cursor.write_address()} write_mem 1 pop 1
-            pick 5 addi {-bfe!(EXTENSION_DEGREE * MasterAuxTable::NUM_COLUMNS)} place 5
             pick 4 addi {-bfe!(MasterMainTable::NUM_COLUMNS)} place 4
             pick 3 addi {-bfe!(NUM_RANDOMIZED_QUOTIENT_SEGMENTS * EXTENSION_DEGREE)} place 3
             pick 2 addi {-bfe!(1 + EXTENSION_DEGREE)} place 2
