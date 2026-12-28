@@ -398,8 +398,9 @@ the prover supplies in memory.
    `PlonkChecks`. For a proof of V₂ of that padded height, the obligations
    are direct; for one of a larger padded height, they are not, and get
    obligation rounds. For one of a smaller padded height, the verifier of
-   Triton VM rejects them (`UnsupportedObligation`: their degree bound
-   d_y − 2 exceeds that padded height's d_y; open item 7).
+   Triton VM rejects them (`UnsupportedObligation`; section
+   [Soundness](#soundness), *Other padded heights*), so the prover of V₂
+   pads to at least 2¹⁸ (open item 7).
 
 The tests of `checks` check that the values of an instance that satisfies the
 six identities pass and give the obligations that `Obligation::stream`
@@ -461,25 +462,19 @@ r is the hash of the row of the codewords of P at the r-th point of D. By
 the definition of the chapter Obligation Soundness (section *Obligations*),
 the functions of the obligation are the words whose rows hash to the
 leaves; these are the codewords of P, and any other such words give a
-collision of Tip5. The extractor that the chapter sketches for the compiled
-proof does not use these words: it reads a row only where it finds the leaf
-among the prover's queries to Tip5, and sets the other rows to 0. A prover
-need not hash the rows of P, since the root and the authentication paths
-of P are constants that it can copy, so the extracted words can differ from
-the codewords of P. The chapter uses its extractor through one property:
-every opening that verifies against the root is the extracted row, unless
-the prover finds a collision or inverts Tip5. The codewords of P have this
-property for the root of P: an opening that verifies against it with a row
-other than that of P, or with a path other than that of the tree of P,
-gives a collision of Tip5 on the path. The statement of this page is
+collision of Tip5. For the compiled proof, the chapter's extractor for
+roots that the prover chooses does not apply: a prover need not hash the
+rows of P, since the root and the authentication paths of P are constants
+that it can copy. The chapter has a second rule for this case. The statement of this page is
 about the fixed program V₂, which a consumer of its claim knows. Each entry
 of the table of roots of `PlonkChecks` is computable from that program: the
 program fixes, with the entry, its key pair, n, m and the parameters of
-Triton VM's STARK, from which P and its codewords on D are computed, as the
-harness does. So the chapter's rule for roots that are constants of the
+Triton VM's STARK, from which P, its codewords on D and the tree whose root
+is the entry are computed, as the harness does. So the chapter's rule for roots that are constants of the
 program applies (section *Obligations* of the chapter): its extractor sets
 the committed words of the obligation of P to the codewords of P of the
-entry that the run selects. A witness P̃ of
+entry that the run selects. An opening that verifies against the root with
+another row gives a collision of Tip5 on its path. A witness P̃ of
 degree less than d_y − 1 agrees with them, and so with P, on at least
 (1 − δ′)·|D| > d_y − 2 points of D, in all columns. P has degree less than
 n < d_y − 1 too, so each column of P̃ − P has degree at most d_y − 2 and more
@@ -610,7 +605,8 @@ makes the six C vanish on H, which the doom after β, γ, r excludes. A
 transcript that is doomed after ζ is rejected, or one of its obligations does
 not hold at radius δ. So ε₁ and ε₂ are round-by-round errors, and, by section
 *From IOP to Non-Interactive Proof* of the chapter Soundness, for a prover
-that makes 𝒬 evaluations of Tip5 and records fixed before β, γ, r, the
+whose evaluations of Tip5, with those of the trees of P, number 𝒬, and
+records fixed before β, γ, r, the
 event of the theorem, with V₂ halting, has probability at most
 𝒬·max(ε₁, ε₂) + 3(𝒬² + 1)/|𝔽|⁵. In V₂, the records are fixed before β,
 γ, r unless two inner transcripts whose records differ, blinders aside, give
@@ -646,11 +642,13 @@ event of the theorem of this page, in which every obligation holds on the
 extracted words, needs a challenge β, γ, r or ζ that lifts the doom, and
 the round-by-round bound applies to it. The words of P are those of Lemma 2.
 
-**Other padded heights.** A proof of V₂ of padded height below 2¹⁸ has a
-degree bound smaller than the degree bounds d_y − 2 of the obligations,
-with d_y that of padded height 2¹⁸,
-and the verifier of Triton VM rejects it (chapter Obligation Soundness,
-section *The Obligation Rounds*: B ≤ d_y). For a padded height above 2¹⁸, the obligations
+**Other padded heights.** For a proof of V₂ of padded height 2ᵏ with
+k < 18, the domain of its low-degree test is smaller than D, so the
+obligations are not direct, and the verifier of Triton VM requires
+B_j ≤ d_y′ for each (chapter Obligation Soundness, section *The Obligation
+Rounds*), where d_y′ = 2ᵏ⁺¹ ≤ 2¹⁸ is the degree bound of that proof and
+B_j = d_j − 𝗆_j = d_y − 2 = 2¹⁹ − 2 the quotient degree bound of obligation j
+(step 5 of section [The Protocol](#the-protocol)). It rejects them. For a padded height above 2¹⁸, the obligations
 are not direct, and
 the proof of V₂ decides them at the radii δ_j of the obligation rounds. The
 obligations stay on D, with the degree bounds of step 5, which `PlonkChecks`
@@ -880,7 +878,8 @@ row of Z at a position x′ ∈ D that is not opened.
   revealed at at most 2t₀ + 2 points, the queries x, these x′, ζ and ζω,
   which leaves z, s and R unchanged.
 
-In the first two cases, each of 𝒬 evaluations of Tip5 matches the row with
+In the first two cases, each of the 𝒬 evaluations of Tip5 that a
+distinguisher makes matches the row with
 probability at most 1/|𝔼|, so the rows of Z leak with probability at most
 |D|·𝒬/|𝔼|. For W, a row at a point x′ where the wires are not revealed
 holds a₀(x′), which is uniform given the revealed values, as the blinding
@@ -939,7 +938,8 @@ assumed (open item 3).
    blinders in memory, and the witnesses of the obligations. V₂ᴾ writes the
    obligations of these witnesses, which hold, except with the completeness
    error of section [Completeness](#completeness).
-2. **Soundness.** For every prover that makes 𝒬 evaluations of Tip5 and
+2. **Soundness.** For every prover whose evaluations of Tip5, with those of
+   the trees of P, number 𝒬, and that
    chooses (c₀, π₀, c₁, π₁) and `NonDeterminism`, the probability of the
    event that V₂ᴾ halts, the three obligations it writes hold at radius δ,
    and, for some j, R(c_j, π′_j) fails for every π′_j ≃ π_j, is at most
@@ -1125,9 +1125,9 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
    padded height 2¹⁸ (`PLONK_PADDED_HEIGHT`); the
    numbers of section [Soundness](#soundness) are those of 2¹⁸. The table
    of roots of the harness has the pairs of equal keys of the recursion chain only.
-7. Completeness at padded heights below 2¹⁸: the verifier of Triton VM
-   rejects a proof of V₂ of such a padded height (section
-   [The Protocol](#the-protocol), step 5). An execution of V₂ whose tables all
-   have at most 2¹⁷ rows has no proof. At the workload, the largest table, the Hash
-   Table, has 249,965 rows (row 5 of `measurements/avorai-k56.md` of
-   triton-autoresearch).
+7. The verifier of Triton VM rejects a proof of V₂ of padded height below
+   2¹⁸ (section [Soundness](#soundness), *Other padded heights*). The prover
+   of V₂ must pad to at least 2¹⁸, which `Prover::set_min_padded_height`
+   does; the harness does not call it, as the largest table of V₂ at the
+   workload, the Hash Table, has 249,965 rows (row 5 of
+   `measurements/avorai-k56.md` of triton-autoresearch).
