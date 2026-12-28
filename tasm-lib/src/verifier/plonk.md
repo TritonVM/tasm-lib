@@ -23,15 +23,21 @@ the construction is the theorem of section [Soundness](#soundness).
 
 - 𝔽 is the base field, of order p = 2⁶⁴ − 2³² + 1, and 𝔼 its extension of
   degree 3, with |𝔼| = p³.
-- k = 2 is the number of copies, one per inner proof. 𝗄 is the folding
+- K = 2 is the number of copies, one per inner proof. 𝗄 is the folding
   factor of STIR, as in the agreement of module [`verifier`](super).
 - n = 2¹⁶, H = ⟨ω⟩ is the subgroup of 𝔽^× of order n, and
   Z_H := Xⁿ − 1 its vanishing polynomial.
 - L₀ and L_{n−1} are the Lagrange polynomials of H at 1 and at ω^{n−1}:
   L₀ = Z_H/(n(X − 1)) and L_{n−1} = ω^{n−1} Z_H/(n(X − ω^{n−1})).
-- D, d_y and δ are the domain of the low-degree test of the proof of V₂, the
-  degree bound of its code and its radius, as in the chapter Obligation
-  Soundness of triton-vm; ρ := d_y/|D| = 1/4 is the rate of that code.
+- D, d_y and δ are the domain of the low-degree test of a proof of V₂ of
+  padded height 2¹⁸, the degree bound of its code and its radius, as in the
+  chapter Obligation Soundness of triton-vm; ρ := d_y/|D| = 1/4 is the rate
+  of that code. `PlonkChecks` fixes D and d_y (`log2_domain_length`,
+  `domain_offset`, `degree_bound_dy`) whatever the padded height of the
+  proof of V₂; section [Soundness](#soundness) treats other padded heights.
+- 𝒬 is the number of evaluations of Tip5 that a prover makes; Q is the
+  out-of-domain value of the quotient of section
+  [The Relation](#the-relation).
 - γ is the challenge of the PLONK proof (section [The Protocol](#the-protocol));
   γ_S is the point γ that `StirVerify` samples after its last challenge.
   Likewise, A_S, M_S and H_S are the answer polynomial, the polynomial M and
@@ -85,9 +91,13 @@ which the sponge of `StirVerify` squeezes after it samples its point γ_S;
 the elements 2 to 5 of x(π); one element that `StarkVerify` does not write,
 the blinder of section [The Protocol](#the-protocol), at offset
 [`record::BLINDER`](air_inputs::record::BLINDER), which the prover of the
-PLONK proof supplies; the *key* of π; and the list of the *regions* of the
+PLONK proof supplies; the *key* of π; the list of the *regions* of the
 deferred checks, each as its kind, its number of cells, its number of filled
-cells and its address. The test
+cells and its address; and, at offset
+[`record::SCALARS`](air_inputs::record::SCALARS), the cells of the first
+region, the scalars of section [The Deferred Checks](#the-deferred-checks),
+at most [`record::MAX_SCALARS`](air_inputs::record::MAX_SCALARS) elements
+of 𝔼. The test
 `deferring_verifier_records_the_inputs_of_the_air_relation` of `stark_verify`
 checks that the elements of x(π) in the record, read through its pointers
 and its tail, are those of `AirInputs::inputs`, and that the AIR relation
@@ -98,12 +108,24 @@ quotient segments, which are not the binding words of the record.
 
 ## The Deferred Checks
 
-The *key* of π is the pair of its log₂ padded height and the form of the term
-of its obligations: none, or g groups of equal points with exponent e, for
-terms whose columns all have e = 1 or are all direct with the same
-e ∈ {2, 3}, and for g ≤ 3. `StarkVerify` with `deferring_air` fails (error
-711) on any other term, and on a term of more than 3 groups
-(`term_scalars_of_claim` in `obligations`). The key fixes the parameters of
+The DEEP value of a first-round query x includes a *term* for the
+obligations of the claim of π: a sum over the *columns* of the obligations,
+direct obligations and the words g of obligation rounds, each with its
+points. The *exponent* e of a column is the number of terms of the factor
+G(t, e) := 1 + t + … + t^{e−1} of its degree correction DegCor (chapter
+Obligation Soundness), evaluated at t = ψx for the challenge ψ of the
+column: e − 1 is the amount of the correction, so e = 1 for a column whose
+degree needs no correction, and e = 3 for a correction by 2. The *groups* of the
+term are the distinct points among the points of all columns; a group
+collects the columns' points equal to one point p_g. The *form* of the term
+is none, if the claim has no obligations, or the pair (g, e) of the number
+g of groups and the exponent e, if every column has e = 1, or if every
+column is direct with the same e ∈ {2, 3}; it is supported if, moreover,
+g ≤ 3 and the columns have fewer than 2¹⁶ points in all
+(`MAX_GROUPED_POINTS`, `kappas` in `obligations.rs`). `StarkVerify` with
+`deferring_air` fails with error 711 on an unsupported term
+(`term_scalars_of_claim`). The *key* of π is the pair of its log₂ padded
+height and the form of its term. The key fixes the parameters of
 STIR for π and so the [`Shape`](deferred::Shape) of the deferred checks: the
 kind and the number of cells of every region.
 
@@ -114,10 +136,13 @@ the cells beyond it count as 0, whatever memory holds there. The *deferred
 input* y(π) is the list of the cells of all regions, the cells beyond the
 filled prefix taken as 0, in the order of `Shape::regions`:
 
-- the scalars of [`deferred::scalar`]: γ_S, the out-of-domain points, the
-  batched out-of-domain values, the DEEP weights, the points of the groups
-  of the term, and the folding randomness and round scalars of STIR, one
-  region;
+- the scalars of [`deferred::scalar`], one region: the element
+  (0, 1, 0) of 𝔼, the generator of 𝔼 over 𝔽 (`E`),
+  γ_S, the out-of-domain points, the batched out-of-domain values, the DEEP
+  weights, the challenge ψ of the direct columns if the term has e ∈ {2, 3}, and 0
+  otherwise
+  (`PSI_TERM`), the points −p_g of the groups of the term, then 0 up to 3
+  groups, and the folding randomness and round scalars of STIR;
 - per call c of the query processing of STIR, with t_c in-domain queries:
   the t_c revealed leaves, each its size indicator, its length and its 3𝗄
   words, and the t_c leaf records, each of
@@ -141,15 +166,24 @@ the obligations. Section [Agreement](#agreement) matches the gates with these
 checks.
 
 A leaf slot of call c holds a leaf and its leaf record: the root x of the
-leaf, y := x^𝗄, a power of x/ω, a flag, and 0. The leaf slots of call c beyond
-its number of distinct folded indices are 0, the flag included. The gates of
-such a slot multiply A_S(γ_S) by the flag, and divide by
-γ_S − 0 (deferred.rs, the terms of W and of N) and, in the first call, by
-α_c − 0 (the fold), where α_c is the folding randomness of call c. Both are
-nonzero for every cell that the verifier writes: `sample_gamma` of
-`StirVerify` samples γ_S again until γ_S^𝗄 ∉ 𝔽, so γ_S ≠ 0, and
-`SampleScalarOutsideBaseField` samples α_c ∉ 𝔽. The flagged inverses of the
-slot, of x, of y and of γ_S^𝗄 − y, are then 0 by a gate, so that the slot
+leaf, y := x^𝗄, (x/ν)^{|G|+1} for a root ν of unity of order 𝗄 and the
+number |G| of points of the quotient set G of the previous round (0 in the
+first call), a flag, and 0. The leaf slots of call c beyond its number of distinct folded indices are 0,
+the flag included. In such a slot, the flagged inverses, of y in every call
+and of x and of γ_S^𝗄 − y after the first call, are 0 by a gate, and the gate
+of N multiplies A_S(γ_S) by the flag. The divisions of the slot are then:
+
+- in the first call, the fold divides by α_c − 0, for the folding
+  randomness α_c of call c;
+- after the first call, the fold divides, for 0 ≤ l < 𝗄, by
+  (a − ν^l)(1 − υ·ν^l), with a = α_c·x⁻¹ = 0 for the flagged inverse
+  x⁻¹ = 0 and υ = ψ·x = 0 for the round scalar ψ, so by −ν^l ≠ 0; and the
+  terms of W divide by γ_S − 0;
+- in every call, the term of N divides by γ_S − 0.
+
+γ_S and α_c are nonzero for every cell that the verifier writes:
+`sample_gamma` of `StirVerify` samples γ_S again until γ_S^𝗄 ∉ 𝔽, so
+γ_S ≠ 0, and `SampleScalarOutsideBaseField` samples α_c ∉ 𝔽. So the slot
 adds 0 to the sums of the call and the factor 1 to its product. Every other
 division is by a value with an inverse, `x·i = 1`, which `StirVerify` and
 `StarkVerify` require too.
@@ -165,10 +199,18 @@ scalars, after
 the size indicator and the length in a region of leaves; and for the first
 word of the first leaf. It does not change the other cells.
 
-Every cell is written by the verifier, or is a word of the proof that the
-verifier authenticates against a root it absorbed, or asserts to be a
-constant. So y(π) is a function of the inner transcript up to the squeeze of
-the binding words, as x(π) is. So is the part of the record that `PlonkChecks`
+Every cell is of one of four classes: written by the verifier from earlier
+values; a word of the proof that the verifier authenticates against a root
+it absorbed, such as a revealed leaf; a word that the verifier asserts to be
+a constant, such as the size indicator of a leaf; or a word that the sponge
+absorbs. The last class holds the coefficients of A_S, M_S and H_S and the
+quotient values of the leaves, which `StirVerify` reads from the stream of
+the proof hints and absorbs (`absorb_loop` in `finish_deferred`) before it
+samples γ_S and squeezes the binding words, and the out-of-domain answers
+and the final polynomial, items of the proof that the transcript absorbs.
+So y(π) is a function of the items that the sponge absorbs before the
+squeeze of the binding words and of the words that the absorbed roots fix,
+as x(π) is. So is the part of the record that `PlonkChecks`
 reads besides the cells. The key is written as the word
 [`key_code`](air_inputs::key_code): 16 times the log₂ padded height, an item
 of the proof, plus 4g + e for the form of the term, which `ObligationRounds` computes
@@ -269,9 +311,9 @@ their columns are equal, and P is the 8 columns of copy 0 and q_in, 9
 columns.
 `PlonkChecks` then writes the values of copy 0 at ζ into the slots of copy 1
 before any check reads them, so the checks read the values of P either way.
-The 3k = 6 elements 7^{w+3j} lie in distinct cosets of H: 7
+The 3K = 6 elements 7^{w+3j} lie in distinct cosets of H: 7
 generates 𝔽^×, so 7^e ∈ H only if (p − 1)/n divides e, and 0 < |e − e′| < 6
-for any two of them. So all 3kn labels are distinct.
+for any two of them. So all 3Kn labels are distinct.
 
 **Lemma 1 (circuit).** Suppose the wires of copy j satisfy the gate equation
 in every row, and hold the same value at all positions of each cycle. Then
@@ -341,12 +383,12 @@ the prover supplies in memory.
 5. The verifier writes three obligations with `write_pcs`: W at ζ, Z at ζ
    and ζω, and P at ζ, with the values of step 4, the root of P of step 0,
    and the degree bound d_y − 2 plus the number
-   of points: d_y − 1 for W and P, and d_y for Z. The quotient Q_j of each
-   obligation j then has degree bound B_j := d_j − m_j = d_y − 2, for its
-   degree bound d_j and its number m_j of points. If the obligations are
-   direct, the obligation verifier corrects each Q_j to degree bound d_y
-   with DegCor(d_y, ψ₀, Q_j, d_y − 2) of the chapter Obligation Soundness
-   (STIR paper, Definition 4.12), which is Q_j(x)·(1 + ψ₀x + (ψ₀x)²) for the
+   of points: d_y − 1 for W and P, and d_y for Z. The quotient Ξ_j of each
+   obligation j then has degree bound B_j := d_j − 𝗆_j = d_y − 2, for its
+   degree bound d_j and its number 𝗆_j of points. If the obligations are
+   direct, the obligation verifier corrects each Ξ_j to degree bound d_y
+   with DegCor(d_y, ψ₀, Ξ_j, d_y − 2) of the chapter Obligation Soundness
+   (STIR paper, Definition 4.12), which is Ξ_j(x)·(1 + ψ₀x + (ψ₀x)²) for the
    challenge ψ₀ of that chapter. The factor is the same for the three
    obligations, so the key of a proof of V₂ has a term with e = 3. The domain of the
    obligations is D for a proof of V₂ of padded height 2¹⁸, a parameter of
@@ -388,13 +430,16 @@ u, and ℓ_Z that of List(u, d_y) over 8-tuples u, at radius δ.
   than B differ in some column, whose difference has at most B − 1 roots.
   The Cauchy–Schwarz inequality gives Σ_x c_x² ≥ (Σ_x c_x)²/|D| =
   (L·A)²/|D|. So (L·A)²/|D| − L·A ≤ L(L − 1)(B − 1), and, divided by L/|D|,
-  L·(A² − |D|(B − 1)) ≤ |D|·(A − B + 1). If A² > |D|B, then
-  L ≤ |D|(A − B + 1)/(A² − |D|(B − 1)) ≤ |D|(A − B)/(A² − |D|B): the
-  function B′ ↦ |D|(A − B′)/(A² − |D|B′) grows on B′ < A²/|D| if A < |D|,
-  as its derivative has the sign of A(|D| − A). This is the bound
-  of the chapter Soundness, eq. (67) of Dao–Kominers–Thaler, with B in place
-  of d_y; the count uses only the agreement of two tuples, so it holds for
-  tuples as well as for single polynomials.
+  L·(A² − |D|(B − 1)) ≤ |D|·(A − B + 1). So, if A² > |D|(B − 1),
+
+    L ≤ |D|(A − B + 1)/(A² − |D|(B − 1)).
+
+  This is the bound of the chapter Soundness, eq. (67) of
+  Dao–Kominers–Thaler, |D|(A − B)/(A² − |D|B), with B − 1 in place of B,
+  which is at most that bound if A² > |D|B and A < |D|: the function
+  B′ ↦ |D|(A − B′)/(A² − |D|B′) grows on B′ < A²/|D|, as its derivative has
+  the sign of A(|D| − A). The count uses only the agreement of two tuples,
+  so it holds for tuples as well as for single polynomials.
 - *Conjectured regime.* The conjecture of the chapter Soundness gives the
   list size 2^{c₂·H₂(B/|D|)/η_B} for the code RS[D, B] at the radius
   1 − B/|D| − η_B. At radius δ = 1 − ρ − η, η_B = η − (B − d_y)/|D|. This
@@ -419,21 +464,33 @@ both regimes. In the proven regime, 1 − δ ≥ √ρ₋ + η with ρ₋ = ρ �
 √ρ₋ > 1/4 = ρ, as |D| > 16. In the conjectured regime, 1 − δ = ρ + η with
 η > 0.
 
-**Theorem.** Suppose V₂ halts, its three obligations hold at radius δ, the
-prover has found no collision of Tip5, and no two inner transcripts whose
-records differ, blinders aside, give the same binding words. Then, for both inner proofs
-π_j, x(π_j) satisfies the AIR relation and y(π_j) the deferred relation,
-except with probability ε₁ over β, γ, r and ε₂ over ζ, where
+Let x̂_j and ŷ_j be the inputs that record j holds: the elements of the
+AIR relation, read through its pointers and its tail, and the cells of its
+regions, unfilled cells taken as 0. Paragraph *The regions of the record*
+and the proof of soundness of section [Agreement](#agreement) show that
+x̂_j = x(π_j) and ŷ_j = y(π_j) when the run of `StarkVerify` on π_j halts.
 
-  ε₁ = ℓ_W·(6kn + (k − 1) + (3mk − 1))/|𝔼|,  ε₂ = ℓ_W·ℓ_Z·(7d_y − 13)/|𝔼|.
+**Theorem.** Consider the protocol of section [The Protocol](#the-protocol)
+with uniform challenges β, γ, r and ζ, each independent of the messages
+before it, and records fixed before β, γ, r. For every prover, the
+probability of the event that the verifier accepts, the three obligations
+hold at radius δ, the
+prover finds no collision of Tip5, and, for some j, x̂_j fails the AIR
+relation or ŷ_j the deferred relation, is at most ε₁ + ε₂, where
+
+  ε₁ = ℓ_W·(6Kn + (K − 1) + (3mK − 1))/|𝔼|,  ε₂ = ℓ_W·ℓ_Z·(7d_y − 13)/|𝔼|.
+
+ε₁ bounds the part over β, γ, r and ε₂ the part over ζ.
 
 *Proof.* The roots are absorbed before the challenges that follow them, so
 List(u_W, d_y − 1) is fixed before β, γ, r, and List(u_Z, d_y) before ζ.
-The binding words and the blinders are absorbed first. The binding words
-are 10 words that the sponge of `StirVerify` squeezes after absorbing every
+In V₂, the binding words and the blinders are absorbed first, and the
+paragraph *Round-by-round* below bounds the probability that the records
+are not fixed before β, γ, r. The binding
+words are 10 words that the sponge of `StirVerify` squeezes after absorbing every
 item of the inner transcript that the record depends on, the hints of STIR
 and the roots against which the other words of the record are authenticated
-included. The record holds the inputs x(π) and y(π), the key, which decides the circuit and
+included. The record holds the inputs x̂_j and ŷ_j, the key, which decides the circuit and
 the root of P, and the descriptors of the regions, which decide which cells
 enter v and in which order; these are the regions of `Shape::new` of the
 key, the layout of the inputs of 𝒞_κ (paragraph *The regions of the record*
@@ -441,8 +498,8 @@ of section [Agreement](#agreement)). Its other words are words of the proof that
 these roots fix, unless the prover finds a collision of Tip5 (section
 [The Deferred Checks](#the-deferred-checks)). So the record, and with it
 the inputs x_{j,t}, the circuits and P, are fixed before β, γ, r, unless two
-inner transcripts with distinct records give the same 10 words, which the
-theorem excludes, or the prover finds a collision of Tip5. The cells beyond
+inner transcripts with distinct records give the same 10 words, or the
+prover finds a collision of Tip5. The cells beyond
 the filled ones of each region count as 0 in v whatever memory holds there,
 by the powers of r of step 4: a cell that memory held but no transcript
 fixed could be chosen after r. The values of step 4 are
@@ -463,12 +520,12 @@ since Z_H does.
 
 *Part 2: the gates.* C_G vanishes on H, so G₀(x) + r·G₁(x) = 0 for every
 x ∈ H. If G_j(x) ≠ 0 for some j and x, then this is a nonzero polynomial of
-degree at most k − 1 in r, which vanishes with probability at most
-(k − 1)/|𝔼|. Otherwise the gate equation of copy j holds in every row of
+degree at most K − 1 in r, which vanishes with probability at most
+(K − 1)/|𝔼|. Otherwise the gate equation of copy j holds in every row of
 copy j, for both copies.
 
-*Part 3: the wiring.* Write f_q for the value of W̃ at position q of the 3kn
-positions, id_q for its label and σ̄ for the permutation of the 3kn
+*Part 3: the wiring.* Write f_q for the value of W̃ at position q of the 3Kn
+positions, id_q for its label and σ̄ for the permutation of the 3Kn
 positions that acts as σ_j on the positions of copy j, so that the label in
 the permutation column at q is id_{σ̄(q)}. Let
 Num(x) := ∏_{j,w} (w_j(x) + β·7^{w+3j}·x + γ), the product of the factors
@@ -476,8 +533,8 @@ f_q + β·id_q + γ of the positions q of row x, and
 Den(x) := ∏_{j,w} (w_j(x) + β·7^{3j}σ_{j,w}(x) + γ), that of the factors
 f_q + β·id_{σ̄(q)} + γ. C_{z,0} and C_{z,1} vanish on H, so z̃(1) = 1 and
 z̃(ωx)·Den(x) = z̃(x)·Num(x) for every x ∈ H. If some factor of some Num(x)
-is 0, which for fixed β happens for at most 3kn values of γ, the argument
-stops; this has probability at most 3kn/|𝔼|. Otherwise, if z̃(x) ≠ 0, the
+is 0, which for fixed β happens for at most 3Kn values of γ, the argument
+stops; this has probability at most 3Kn/|𝔼|. Otherwise, if z̃(x) ≠ 0, the
 right side is not 0, so z̃(ωx) ≠ 0 and Den(x) ≠ 0; by induction from
 z̃(1) = 1, z̃ and Den are not 0 on H. The product of the n equations then
 gives ∏_q (f_q + β·id_q + γ) = ∏_q (f_q + β·id_{σ̄(q)} + γ), since ωⁿ = 1.
@@ -487,9 +544,9 @@ since 𝔼[β, γ] has unique factorization and each factor is monic in γ, the
 multisets {(id_q, f_q)} and {(id_{σ̄(q)}, f_q)} are equal; as the labels are
 distinct, the pair with label id_q is (id_q, f_q) on the left and
 (id_q, f_{σ̄⁻¹(q)}) on the right, so f is constant on the cycles of σ̄. If
-Φ_id ≠ Φ_σ, then Φ_id − Φ_σ is a nonzero polynomial of total degree at most 3kn, which
-vanishes at (β, γ) with probability at most 3kn/|𝔼|. So, except with
-probability 6kn/|𝔼|, each copy holds the same value at all positions of
+Φ_id ≠ Φ_σ, then Φ_id − Φ_σ is a nonzero polynomial of total degree at most 3Kn, which
+vanishes at (β, γ) with probability at most 3Kn/|𝔼|. So, except with
+probability 6Kn/|𝔼|, each copy holds the same value at all positions of
 each cycle.
 
 *Part 4: the inputs.* C_{s,0}, C_{s,1} and C_{s,2} vanish on H, so
@@ -505,17 +562,19 @@ N_{κ_j} ≤ t < 3m; set x_{j,t} := 0 there. So
 
   0 = s̃(ω^{n−1}) − v = Σ_j Σ_{t<3m} (f_{j,t} − x_{j,t})·r^{3mj + t}.
 
-The exponents 3mj + t are distinct for j < k and t < 3m, so, if
+The exponents 3mj + t are distinct for j < K and t < 3m, so, if
 f_{j,t} ≠ x_{j,t} for some j and t, the right side is a nonzero polynomial in
-r of degree less than 3mk, which vanishes with probability at most
-(3mk − 1)/|𝔼|. Otherwise each copy holds its inputs at the input positions.
+r of degree less than 3mK, which vanishes with probability at most
+(3mK − 1)/|𝔼|. Otherwise each copy holds its inputs at the input positions.
 
-By Lemma 1, applied to each copy with Parts 2 to 4, x(π_j) satisfies the
-AIR relation and y(π_j) the deferred relation, for both j. The terms of Parts 2 to 4 sum to the
-numerator of ε₁. ∎
+By Lemma 1, applied to each copy with Parts 2 to 4, x̂_j satisfies the AIR
+relation and ŷ_j the deferred relation, for both j. So the event of the
+theorem needs, for some member of the lists, one of the events whose
+probabilities Parts 1 to 4 bound. The terms of Parts 2 to 4 sum to the
+numerator of ε₁, and the union over the lists gives ε₁ + ε₂. ∎
 
 **Round-by-round.** Call a partial transcript of the protocol *doomed* if,
-for some j, x(π_j) fails the AIR relation or y(π_j) fails the deferred
+for some j, x̂_j fails the AIR relation or ŷ_j fails the deferred
 relation, and, after β, γ, r, no W̃ ∈ List(u_W, d_y − 1)
 makes C_G, C_{z,0}, C_{z,1}, C_{s,0}, C_{s,1} and C_{s,2} vanish on H for any
 z̃, s̃, and, after ζ, no pair (W̃, Z̃) of the two lists has F_C(ζ) = 0 for all
@@ -524,76 +583,111 @@ Part 1 bounds that of ζ by ε₂: a pair whose six F_C are the zero polynomial
 makes the six C vanish on H, which the doom after β, γ, r excludes. A
 transcript that is doomed after ζ is rejected, or one of its obligations does
 not hold at radius δ. So ε₁ and ε₂ are round-by-round errors, and, by section
-*From IOP to Non-Interactive Proof* of the chapter Soundness, a prover that
-makes Q hash evaluations succeeds with probability at most
-Q·max(ε₁, ε₂) + 3(Q² + 1)/|𝔽|⁵ when the records are fixed before β, γ, r.
-They are, unless two inner transcripts whose records differ give the same
-10 binding words. With Tip5 modeled as a random oracle, as in that section,
-this happens with probability at most Q²/|𝔽|¹⁰. The term 3(Q² + 1)/|𝔽|⁵
-does not count it: it bounds events of the transcript of the PLONK proof,
-which starts after the binding words. So the prover succeeds with probability at
-most
+*From IOP to Non-Interactive Proof* of the chapter Soundness, for a prover
+that makes 𝒬 evaluations of Tip5 and records fixed before β, γ, r, the
+event of the theorem, with V₂ halting, has probability at most
+𝒬·max(ε₁, ε₂) + 3(𝒬² + 1)/|𝔽|⁵. In V₂, the records are fixed before β,
+γ, r unless two inner transcripts whose records differ, blinders aside, give
+the same 10 binding words. With Tip5 modeled as a random oracle, as in that
+section, this happens with probability at most 𝒬²/|𝔽|¹⁰. The term
+3(𝒬² + 1)/|𝔽|⁵ does not count it: it bounds events of the transcript of the
+PLONK proof, which starts after the binding words. So
 
-  Q·max(ε₁, ε₂) + Q²/|𝔽|¹⁰ + 3(Q² + 1)/|𝔽|⁵.
+  Pr[V₂ halts, its obligations hold at radius δ, the prover finds no
+  collision of Tip5, and some x̂_j or ŷ_j fails its relation]
+    ≤ 𝒬·max(ε₁, ε₂) + 𝒬²/|𝔽|¹⁰ + 3(𝒬² + 1)/|𝔽|⁵.
 
 This needs, as the chapter Obligation Soundness does, that the roots fix the
 committed words through its extractor.
 
 **Other padded heights.** The prover of V₂ chooses the padded height of its
 proof. For a padded height other than 2¹⁸, the obligations are not direct, and
-the proof of V₂ decides them at the radii δ_j of the obligation rounds, on the
-domain of the obligations, the set D of padded height 2¹⁸, of size 2²¹,
-which `PlonkChecks` fixes, as it fixes d_y = 2¹⁹ (`degree_bound_dy`). Lemma 2
-holds there: the chapter Obligation Soundness requires
-δ_j < 1 − ρ_j − 1/|D|, with ρ_j := B_j/|D|, that is
-(1 − δ_j)|D| > B_j + 1, and B_j = d_j − m_j = d_y − 2 for all three
-obligations (step 5 of section [The Protocol](#the-protocol)). So
-(1 − δ_j)|D| > d_y − 1 > d_y − 2, the condition of Lemma 2. The theorem holds with δ_j in place of δ, and with the list
+the proof of V₂ decides them at the radii δ_j of the obligation rounds. The
+obligations stay on D, with the degree bounds of step 5, which `PlonkChecks`
+fixes. Lemma 2 holds there: the chapter Obligation Soundness requires
+δ_j < 1 − ρ_j − 1/|L_j|, with ρ_j := B_j/|L_j| for the domain L_j of
+obligation j, here L_j = D. That is (1 − δ_j)|D| > B_j + 1, and
+B_j = d_j − 𝗆_j = d_y − 2 for all three obligations (step 5 of section
+[The Protocol](#the-protocol)). So (1 − δ_j)|D| > d_y − 1 > d_y − 2, the
+condition of Lemma 2. The theorem holds with δ_j in place of δ, and with the list
 sizes at δ_j, which this page does not compute. A consumer of the claim of V₂
 that needs the numbers below accepts only proofs of V₂ of padded height 2¹⁸.
 
 **Numbers.** At the workload, |D| = 2²¹ and d_y = 2¹⁹, the length of
 `stark.ldt(PLONK_PADDED_HEIGHT).initial_domain()` and
-`stark.ldt_degree_bound` for the padded height 2¹⁸ of the harness; k = 2,
+`stark.ldt_degree_bound` for the padded height 2¹⁸ of the harness; K = 2,
 n = 2¹⁶ (`log2_n` of the harness), and
 3m = 9,495, for the largest input of the keys of the harness, N_κ = 9,494 at
 padded height 2²⁰ without a term; the other key, padded height 2¹⁸ with 2
 groups of exponent 3, has N_κ = 9,073 (`print_circuit_sizes`). Then
-6kn + (k − 1) + (3mk − 1) = 786,432 + 1 + 18,989 = 805,422 ≈ 2^19.62, and
+6Kn + (K − 1) + (3mK − 1) = 786,432 + 1 + 18,989 = 805,422 ≈ 2^19.62, and
 7d_y − 13 = 3,670,003 ≈ 2^21.81. The obligations need STIR
 (chapter Obligation Soundness). The optimization of the chapter STIR
 Soundness, `StirParams::optimal` in triton-vm's `soundness_doc.rs`, chooses
 η = 2⁻²⁰ in the proven regime and η = 2^−4.10 in the conjectured one at
-padded height 2¹⁸. That function is private to the tests of
-`soundness_doc.rs`, which run it only at `LOG2_TRACE_LENGTHS` [28, 21]; the
-values here come from a one-off run of it at padded height 2¹⁸. The same
-run at padded heights 2¹⁹ and 2²¹ reproduced the values of the chapter
-exactly. The list sizes below follow from the bounds of section
-[Lists](#soundness) with these values, computed with the functions of that
-file. log₂ |𝔼| = 3·log₂ p = 192.00.
+padded height 2¹⁸. That function is private to the test
+`soundness_chapter_agrees_with_code` of that file, which runs it only at
+the padded heights `LOG2_TRACE_LENGTHS` = [28, 21] of the chapter. The
+values here come from a one-off run of that test with two changes: its STIR
+loop, `for log2_trace_len in LOG2_TRACE_LENGTHS` before
+`computed_stir.entry(key)`, iterates over `[28_u32, 21, 19, 18]`, and the
+test prints `computed_stir` instead of comparing the tables. The loop
+builds, for each padded height,
+`StirParams::new(k, |D|, |D|/4, rounds, t_M, log₂ p)` from
+`stark.stir(1 << log2_trace_len).soundness_parameters()` and `Params` as the
+test does, and calls `stir_params.optimal(&params, regime, false)` for
+`Regime::Proven` and `Regime::Conjectured`. At 2²⁸ and 2²¹, its
+`log2_eta` and `eps_rbr` are those of the chapter's results table: −19.10,
+−3.80, −84.00, −136.58 and −21.00, −4.00, −84.00, −140.90. At 2¹⁸ it prints
+`log2_eta` = −20.0 and −4.1, `log2_list_size` = 19.00 and 19.06, and
+`eps_rbr` = −84.00 and −142.54, proven and conjectured.
+
+In the proven regime, the list sizes follow from the bound of section
+[Lists](#soundness). With η = 2⁻²⁰ and ρ₋ = (d_y − 1)/|D|, as `bounds` of
+that file computes the radius,
+A = ⌈(√ρ₋ + η)·|D|⌉ = ⌈2²¹·√(1/4 − 2⁻²¹) + 2⌉ = 2²⁰ + 1 = |D|/2 + 1, so
+A² = |D|²/4 + |D| + 1 and A² − |D|(B − 1) = |D|·(d_y − B + 2) + 1. Then:
+
+| B | A² − \|D\|(B − 1) | \|D\|(A − B + 1) | log₂ of the bound |
+| :--- | ---: | ---: | ---: |
+| d_y − 1 | 3\|D\| + 1 | \|D\|(2¹⁹ + 3) | 17.42 |
+| d_y | 2\|D\| + 1 | \|D\|(2¹⁹ + 2) | 18.00 |
+| d_y + 1 | \|D\| + 1 | \|D\|(2¹⁹ + 1) | 19.00 |
+| d_y + 2 | 1 | \|D\|·2¹⁹ | 40.00 |
+
+So ℓ_W ≤ 2^17.42 for B = d_y − 1 and ℓ_Z ≤ 2^18.00 for B = d_y. Each unit
+of degree bound subtracts |D| from A² − |D|(B − 1): the bound is 2^19.00
+at d_y + 1, 2⁴⁰ at d_y + 2, and there is none from d_y + 3 on. The
+degree bounds of the obligations, d_y − 1 for W and P and d_y for Z
+(step 5 of section [The Protocol](#the-protocol)), are those of the
+polynomials they bound; d_y + 1 would cost one bit of ε₂, and d_y + 2 would
+leave no useful bound. In the
+conjectured regime, the list sizes are those of the conjecture at η_B,
+2^19.06 for both, as `log2_list_size` above. log₂ |𝔼| = 3·log₂ p = 192.00.
+The table adds the unrounded logarithms:
 
 | Regime | log₂ ℓ_W | log₂ ℓ_Z | log₂ ε₁ | log₂ ε₂ |
 | :--- | ---: | ---: | ---: | ---: |
-| Proven | 18.00 | 19.00 | 18.00 + 19.62 − 192.00 = −154.38 | 18.00 + 19.00 + 21.81 − 192.00 = −133.19 |
+| Proven | 17.42 | 18.00 | 17.42 + 19.62 − 192.00 = −154.97 | 17.42 + 18.00 + 21.81 − 192.00 = −134.78 |
 | Conjectured | 19.06 | 19.06 | 19.06 + 19.62 − 192.00 = −153.32 | 19.06 + 19.06 + 21.81 − 192.00 = −132.07 |
 
-In the proven regime, η = 2⁻²⁰ = 2/|D| leaves A = |D|/2 + 1 agreeing
-points, so A² − |D|·B = |D|·(d_y − B + 1) + 1 and the bound of section
-Lists is 2^18.00 for B = d_y − 1 and 2^19.00 for B = d_y. Each unit of
-degree bound above d_y subtracts |D| from A² − |D|·B: at d_y + 1, the bound
-is 2⁴⁰, and at d_y + 2 there is none. This is why no obligation has a degree
-bound above d_y. In the
-proven regime, ε₁ and ε₂ are below the round-by-round error of the proof of
-V₂ at padded height 2¹⁸, 2^−84.00 (`eps_rbr` of `StirParams::optimal`, from
-the same one-off run).
-In the conjectured regime, ε₂ is larger than the round-by-round error of
-the proof of V₂ at padded height 2¹⁸, 2^−142.54 (the same run), so ε₂
-determines the
-conjectured security of V₂ (open item 4).
+In the proven regime, ε₁ and ε₂ are below the round-by-round error of the
+proof of V₂ at padded height 2¹⁸, 2^−84.00 (`eps_rbr` of the run above). In
+the conjectured regime, ε₂ is larger than the round-by-round error of the
+proof of V₂ at padded height 2¹⁸, 2^−142.54, so ε₂ determines the
+conjectured security of V₂ (open item 4). That error is `eps_shift`, the
+largest over the full rounds of the sum of the query term, the
+degree-correction term and the folding term of a round: 2^−142.59
+(`eps_shift_queries`, (1 − δ₀)^{t₀} = (1/4 + 2^−4.10)^{84}) + 2^−147.37
+(`eps_degree_correction`) + 2^−153.99 (`eps_shift_fold`) = 2^−142.54.
 
 ## Completeness
 
-Suppose R(c₀, π₀) and R(c₁, π₁) hold. Then the circuits hold for the honest
+Suppose R(c₀, π₀) and R(c₁, π₁) hold, the terms of the obligations of c₀
+and c₁ are supported (else `StarkVerify` fails with error 711), and the
+table of `PlonkChecks` has an entry for the pair of keys (else
+`PlonkChecks` fails with error 721; the table of the harness has the pairs
+of equal keys only, open item 6). Then the circuits hold for the honest
 inputs. x(π_j) satisfies the AIR relation, which the Rust verifier checks
 (C5). y(π_j) satisfies the deferred relation: by the completeness of the
 agreement of module [`verifier`](super), the `StarkVerify` that does not
@@ -611,7 +705,7 @@ on each cycle.
 
 The honest prover computes z by dividing by the factors
 w_j + β·7^{3j}σ_{j,w} + γ, and fails if one of them is 0: for fixed β, at
-most 3kn values of γ, so with probability at most 3kn/|𝔼|. `PlonkChecks`
+most 3Kn values of γ, so with probability at most 3Kn/|𝔼|. `PlonkChecks`
 inverts ζ − 1 and ζ − ω^{n−1}, which fails with probability at most 2/|𝔼|.
 The honest polynomials meet the degree bounds of the obligations: the wires,
 z and s have degree at most n + 171 < d_y − 1, and each t_C at most
@@ -620,8 +714,8 @@ largest. The obligations are well formed, as the chapter Obligation
 Soundness defines, unless ζ or ζω lies in D ⊂ 𝔽. As ζω ∈ 𝔽 exactly when
 ζ ∈ 𝔽, this has probability p/p³ = 1/p², and then the proof of V₂ cannot be
 made. So the completeness error of the protocol is at
-most (3kn + 2)/|𝔼| + 1/p² = 393,218/p³ + 1/p² < 2⁻¹²⁷, with
-3kn + 2 = 3·2·2¹⁶ + 2 = 393,218, 393,218/p³ < 2^−173.4 and
+most (3Kn + 2)/|𝔼| + 1/p² = 393,218/p³ + 1/p² < 2⁻¹²⁷, with
+3Kn + 2 = 3·2·2¹⁶ + 2 = 393,218, 393,218/p³ < 2^−173.4 and
 1/p² < 2^−127.99.
 
 ## Zero-Knowledge
@@ -663,8 +757,9 @@ section *Zero-Knowledge IOP to Zero-Knowledge IP* of the chapter
 Zero-Knowledge of triton-vm, a distinguisher learns a row from its digest
 only if it hashes that row. At a row x that is not opened, z(x) is uniform
 given the revealed values, by the coefficient of φ that they leave free, so
-each of Q hash evaluations matches one of the |D| rows of Z with probability
-at most 1/|𝔼|, and the rows of Z leak with probability at most |D|·Q/|𝔼|.
+each of 𝒬 evaluations of Tip5 matches one of the |D| rows of Z with
+probability at most 1/|𝔼|, and the rows of Z leak with probability at most
+|D|·𝒬/|𝔼|.
 The wires keep 172 − (t₀ + 2) free coefficients each, so the bound for W is
 smaller.
 
@@ -706,7 +801,10 @@ record 0. These lie in the encoding of π₀, in the proof hints of π₀ in pag
 hands out each page once. That the run on (c₁, π₁) writes to none of them is
 assumed (open item 3).
 
-1. **Completeness.** If R(c₀, π₀) and R(c₁, π₁) hold, then V₂ᴾ halts with
+1. **Completeness.** If R(c₀, π₀) and R(c₁, π₁) hold, the terms of the
+   obligations of c₀ and c₁ are supported, and the table of `PlonkChecks`
+   has an entry for the pair of keys (section [Completeness](#completeness)),
+   then V₂ᴾ halts with
    the nondeterminism of both `StarkVerify` runs, followed by the
    nondeterminism of the PLONK proof that `prover::prove` computes from one
    [`CopyInput`](prover::CopyInput) per pair: the input of the AIR relation,
@@ -717,12 +815,13 @@ assumed (open item 3).
    blinders in memory, and the witnesses of the obligations. V₂ᴾ writes the
    obligations of these witnesses, which hold, except with the completeness
    error of section [Completeness](#completeness).
-2. **Soundness.** Suppose V₂ᴾ halts on (c₀, π₀, c₁, π₁) with any value of
-   `NonDeterminism`, and the three obligations it writes hold at radius δ.
-   Then R(c₀, π′₀) and R(c₁, π′₁) hold for some π′₀ ≃ π₀ and π′₁ ≃ π₁,
-   except with the probability Q·max(ε₁, ε₂) + Q²/|𝔽|¹⁰ + 3(Q² + 1)/|𝔽|⁵
-   of section [Soundness](#soundness), of a collision of Tip5, and of ε_ND
-   for each run of `StarkVerify`.
+2. **Soundness.** For every prover that makes 𝒬 evaluations of Tip5 and
+   chooses (c₀, π₀, c₁, π₁) and `NonDeterminism`, the probability of the
+   event that V₂ᴾ halts, the three obligations it writes hold at radius δ,
+   and, for some j, R(c_j, π′_j) fails for every π′_j ≃ π_j, is at most
+   𝒬·max(ε₁, ε₂) + 𝒬²/|𝔽|¹⁰ + 3(𝒬² + 1)/|𝔽|⁵ (section
+   [Soundness](#soundness)), plus the probability of a collision of Tip5,
+   plus ε_ND for each run of `StarkVerify`.
 
 *The regions of the record.* The words of the record other than the cells
 and the blinder are written by the tasm code of `StarkVerify`, `StirVerify`
@@ -741,8 +840,9 @@ of `Shape::new(κ)` for the key κ of the record:
   which equal those of `Stark::stir` (agreement of module `verifier`, test
   `parameters_in_memory_match_rust`, for every h from 8 to 28), and
   `Shape::new` takes its parameters from `Stark::stir` through `stir_for`.
-  So `cells` is a constant of the key. Of the M full rounds, round ρ has t_ρ
-  in-domain and s_ρ out-of-domain queries; the final round has t_M queries;
+  So `cells` is a constant of the key. Of the M full rounds, round i, for
+  0 ≤ i < M, has t_i
+  in-domain and s_i out-of-domain queries; the final round has t_M queries;
   t₀ is `Stir::num_first_round_queries`, which equals `Shape::t0` for every
   h from 8 to 28 (`print_circuit_sizes`).
 - *The scalars* (`defer_before_stir` in `stark_verify.rs`): one region of
@@ -758,12 +858,12 @@ of `Shape::new(κ)` for the key κ of the record:
   indices among the t indices that the sponge samples (row S3 of the
   agreement of module `verifier`). So it is at most t, and fixed by the
   transcript.
-- *Per full round ρ* (`defer_rounds`): two regions of elements of 𝔼 of
-  t_ρ + s_ρ cells for A_S and M_S, whose filled cells are the number n of
-  points of the quotient set, the count of the call plus s_ρ
-  (`precompute`), at most t_ρ + s_ρ; and one of elements of 𝔼 of 2s_ρ cells,
+- *Per full round i* (`defer_rounds`): two regions of elements of 𝔼 of
+  t_i + s_i cells for A_S and M_S, whose filled cells are the number |G| of
+  points of the quotient set G, the count of the call plus s_i
+  (`precompute`), at most t_i + s_i; and one of elements of 𝔼 of 2s_i cells,
   all filled, for the out-of-domain points and answers: `collect_ood` takes
-  s_ρ of them, the number that 681 checks.
+  s_i of them, the number that 681 checks.
 - *The final round* (`finish_deferred`): two regions of elements of 𝔼 of
   `Stir::final_degree` + 1 cells, the final polynomial and H_S, whose filled
   cells are the length of the final polynomial, an item of the proof, which
@@ -792,17 +892,24 @@ asserts this agreement on honest proofs: in the tests
 `plonk_proof` of the harness of triton-autoresearch, for its keys.
 
 *Proof of completeness.* By the completeness of `StarkVerify`, each run
-halts and writes a record whose x(π_j) is `AirInputs::inputs`, which the test
-of section [The Relation](#the-relation) checks. The prover absorbs the
+halts. Its record holds x̂_j = x(π_j), by the argument for C5 at the end of
+the proof of soundness below, which holds for every run that halts; the test
+of section [The Relation](#the-relation) checks it on two proofs.
+`AirInputs::inputs` computes x(π_j) as the Rust verifier does. By paragraph
+*The regions of the record*, the record holds ŷ_j = y(π_j) in the regions
+of `Shape::new` of its key, the layout of the circuit. The prover absorbs the
 binding words of the records, as `PlonkChecks` does, and uses their cells.
 By section [Completeness](#completeness), the circuits hold for these
 inputs, so the PLONK proof passes `PlonkChecks`, by section
 [The Protocol](#the-protocol), except where section
 [Completeness](#completeness) says.
 
-*Proof of soundness.* By the theorem of section [Soundness](#soundness),
-x(π_j) satisfies the AIR relation and y(π_j) the deferred relation, for both
-j, except with the probability of that section. Fix j. `StarkVerify` with
+*Proof of soundness.* Outside the event of probability 𝒬·max(ε₁, ε₂) +
+𝒬²/|𝔽|¹⁰ + 3(𝒬² + 1)/|𝔽|⁵ of paragraph *Round-by-round* of section
+[Soundness](#soundness), and without a collision of Tip5, if V₂ᴾ halts and
+its obligations hold, then x̂_j satisfies the AIR relation and ŷ_j the
+deferred relation, for both j. Fix j. By paragraph *The regions of the
+record*, ŷ_j = y(π_j); the end of this proof shows x̂_j = x(π_j). `StarkVerify` with
 `deferring_air` performs on (c_j, π_j) every check of `StarkVerify`, on the
 same values, except four kinds: C5; per full round of STIR, the check 689;
 the check 686 of the final round, S7; and, per first-round query, the
@@ -817,15 +924,15 @@ that these pieces read. On a leaf slot of call c that the verifier fills,
 the flag is 1, so each flagged inverse is an inverse, as `invert` and
 `x_invert` require. The gates of the slot compute:
 
-- the fold F of the leaf: Σ_i v_i z_i/(α_c − z_i), with z_i = x·ω_𝗄^i for
-  the leaf values v_i and a root ω_𝗄 of unity of order 𝗄, in the first call,
-  as `fold`; and Σ_i q_i(1 − e_i)ω_𝗄^i/((a − ω_𝗄^i)(1 − s·ω_𝗄^i)) in the
-  others, with the quotient values q_i, a = α_c/x, and s and e_i from the
+- the fold F of the leaf: Σ_l v_l z_l/(α_c − z_l), with z_l = x·ν^l for
+  the leaf values v_l and a root ν of unity of order 𝗄, in the first call,
+  as `fold`; and Σ_l q_l(1 − χ_l)ν^l/((a − ν^l)(1 − υ·ν^l)) in the
+  others, with the quotient values q_l, a = α_c/x, υ = ψ·x, and ψ and χ_l from the
   scalars of the previous round, as `fold_dc`;
 - the answer μ·F with μ := (α_c^𝗄/y − 1)/𝗄, as `answer`;
 - (A_S(γ_S) − μ·F)/(γ_S − y) for N, and the factor γ_S − y for Z, as
   `node_loop`;
-- after the first call, Σ_i (v_i − Z·q_i)/(γ_S − x·ω_𝗄^i) for W, as
+- after the first call, Σ_l (v_l − Z·q_l)/(γ_S − x·ν^l) for W, as
   `w_steps`, and 1/(γ_S^𝗄 − y) for SW, as `sw_loop`.
 
 The other slots add 0 and the factor 1 (section
@@ -854,9 +961,9 @@ proof iterator reads as the Rust verifier reads them; the challenges, which
 α on this page and κ in row 6 of the transcript of module `verifier`; the
 inverses of the zerofiers, which `ZerofiersInverse`, the piece that
 `DivideOutZerofiers` calls in C5, computes; and Q, which the calls of
-`HornerEvaluation` of C5 compute. So record j holds x(π′_j) = x(π_j), since
-the items that x depends on are not authentication structures. The AIR
-relation holds for x(π_j), so C5 holds, and the Rust verifier accepts
+`HornerEvaluation` of C5 compute. So record j holds x̂_j = x(π_j) =
+x(π′_j), since the items that x depends on are not authentication
+structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier accepts
 (c_j, π′_j). ∎
 
 ## Open Items
@@ -868,13 +975,19 @@ relation holds for x(π_j), so C5 holds, and the Rust verifier accepts
    [Zero-Knowledge](#zero-knowledge)).
 3. That neither run of `StarkVerify` writes to page 0 outside its record is
    assumed, as item 4 of the open items of module `verifier` assumes about
-   memory in general. So is that the out-of-domain rows of proof 0, which
-   `PlonkChecks` reads through the pointers of record 0, do not overlap
-   record 1: a proof of more than 3·2³⁰ words would reach it. So is that the
-   run on (c₁, π₁) writes neither to the encoding of π₀, nor to the proof
-   hints of π₀, nor to the pages that the run on (c₀, π₀) obtained from
-   `DynMalloc`, where the regions of record 0 lie (section
-   [Agreement](#agreement)).
+   memory in general. So is that the words that `PlonkChecks` reads through
+   the pointers of record 0, the out-of-domain rows of π₀, are not written
+   after the run on (c₀, π₀) absorbs them. In the harness, the encoding of
+   the claims and proofs starts at address 0, the proof hints of π₀ and π₁
+   lie at 2³⁰ and 2³¹ (`PROOF_HINTS_ADDRESSES`), record 0 at 3·2³⁰ and
+   record 1 at 3·2³⁰ + 2¹⁶ (`AIR_RECORD_ADDRESSES`), and the values of the
+   PLONK proof at 3·2³⁰ + 2·2¹⁶ (`PLONK_VALUES_ADDRESS`). An encoding of
+   more than 2³⁰ words would reach the proof hints of π₀, and one of more
+   than 3·2³⁰ words would reach record 0, which the run on (c₀, π₀) writes
+   after it absorbs the out-of-domain rows. So is, last, that the run on
+   (c₁, π₁) writes neither to the encoding of π₀, nor to the proof hints of
+   π₀, nor to the pages that the run on (c₀, π₀) obtained from `DynMalloc`,
+   where the regions of record 0 lie (section [Agreement](#agreement)).
 4. In the conjectured regime, ε₂ is larger than the round-by-round error of
    the proof of V₂ (section [Soundness](#soundness)). Checking the identities
    at a second point ζ′ would square the factor (7d_y − 13)/|𝔼|, at the cost
