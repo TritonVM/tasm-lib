@@ -86,6 +86,7 @@ impl<P: Function> ShadowedFunction<P> {
             individual_tokens: vec![],
             digests: vec![],
             ram: memory,
+            obligations: vec![],
         };
         test_rust_equivalence_given_complete_state(
             self,

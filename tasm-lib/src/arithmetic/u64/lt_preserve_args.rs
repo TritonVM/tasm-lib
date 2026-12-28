@@ -85,7 +85,7 @@ impl BasicSnippet for LtPreserveArgs {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x35c2660ead750c.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x34edb9b494c9e331.into());
         sign_offs
     }
 }

@@ -28,23 +28,31 @@ impl BasicSnippet for InstantiateFiatShamirWithClaim {
         // the structure. Absorb multiple handles padding.
         let calculate_claim_size = triton_asm!(
             // _ *claim
-            // _ *output_size
+            // _ *obligations_size
 
             read_mem 1
-            // _ output_size (*output - 1)
+            // _ obligations_size (*obligations - 1)
 
             dup 1
             addi 2
             add
-            // _ output_size (*output + 1 + output_size)
-            // _ output_size *input_size
+            // _ obligations_size *output_size
+
+            read_mem 1
+            // _ obligations_size output_size (*output - 1)
+
+            dup 1
+            addi 2
+            add
+            // _ obligations_size output_size *input_size
 
             read_mem 1
             pop 1
-            // _ output_size input_size
+            // _ obligations_size output_size input_size
 
-            addi {Digest::LEN + 1 + 2} // fields `program_digest` & `version`, plus 2
             add
+            add
+            addi {Digest::LEN + 1 + 3} // fields `program_digest` & `version`, plus 3
             // _ size
 
 

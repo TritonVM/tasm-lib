@@ -11,6 +11,7 @@ use crate::prelude::*;
 use crate::verifier::challenges::shared::challenges_data_type;
 use crate::verifier::claim::shared::claim_type;
 use crate::verifier::eval_arg::compute_terminal_const_sized_static_symbols::ComputeTerminalConstSizedStaticSymbols;
+use crate::verifier::eval_arg::compute_terminal_dyn_sized_dynamic_slice::ComputeTerminalDynSizedDynamicSlice;
 use crate::verifier::eval_arg::compute_terminal_dyn_sized_dynamic_symbols::ComputeTerminalDynSizedDynamicSymbols;
 use crate::verifier::eval_arg::compute_terminal_from_digest::ComputeTerminalFromDigestInitialIsOne;
 
@@ -91,6 +92,8 @@ impl BasicSnippet for NewGenericDynClaim {
                 initial: XFieldElement::one(),
             }));
         let calculate_io_terminal = library.import(Box::new(ComputeTerminalDynSizedDynamicSymbols));
+        let calculate_slice_terminal =
+            library.import(Box::new(ComputeTerminalDynSizedDynamicSlice));
 
         let scalars_pointer = self.challenges_pointer;
         let scalar_write_index = |i: ChallengeId| {
@@ -106,6 +109,41 @@ impl BasicSnippet for NewGenericDynClaim {
                 // _ *claim
                 call {sample_scalars}
                 // _ *claim
+
+                // Calculate and store `obligation_stream_terminal`. The stream
+                // is the field `obligations` without its field size and its
+                // list length.
+                push {scalar_read_index(ChallengeId::ObligationStreamIndeterminate)}
+                read_mem {EXTENSION_DEGREE}
+                pop 1
+                // _ *claim [obligation_stream_indeterminate; 3]
+
+                push {default_initial.coefficients[2]}
+                push {default_initial.coefficients[1]}
+                push {default_initial.coefficients[0]}
+                // _ *claim [obligation_stream_indeterminate; 3] [initial; 3]
+
+                dup 6
+                read_mem 1
+                addi 3
+                // _ *claim [obligation_stream_indeterminate; 3] [initial; 3] obligations_field_size *stream
+
+                swap 1
+                addi -1
+                // _ *claim [obligation_stream_indeterminate; 3] [initial; 3] *stream stream_len
+
+                call {calculate_slice_terminal}
+                // _ *claim [obligation_stream_terminal; 3]
+
+                push {scalar_write_index(ChallengeId::ObligationStreamTerminal)}
+                write_mem {EXTENSION_DEGREE}
+                pop 1
+                // _ *claim
+
+                read_mem 1
+                addi 2
+                add
+                // _ *output_field_size
 
                 // Calculate and store `output_terminal`:
                 push {scalar_read_index(ChallengeId::StandardOutputIndeterminate)}

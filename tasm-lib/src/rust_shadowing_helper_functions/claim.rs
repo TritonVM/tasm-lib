@@ -10,18 +10,31 @@ pub fn load_claim_from_memory(
     claim_pointer: BFieldElement,
     memory: &HashMap<BFieldElement, BFieldElement>,
 ) -> Claim {
-    let output_field_size_pointer = claim_pointer;
+    let field_size_at = |pointer| {
+        memory
+            .get(&pointer)
+            .unwrap_or(&BFieldElement::zero())
+            .value()
+    };
+    let obligations_field_size = field_size_at(claim_pointer);
+    let output_field_size_pointer = claim_pointer + BFieldElement::new(obligations_field_size + 1);
     let output_field_size = memory
         .get(&output_field_size_pointer)
         .unwrap_or(&BFieldElement::zero())
         .value();
-    let input_field_size_pointer = claim_pointer + BFieldElement::new(output_field_size + 1);
+    let input_field_size_pointer =
+        output_field_size_pointer + BFieldElement::new(output_field_size + 1);
     let input_field_size = memory
         .get(&input_field_size_pointer)
         .unwrap_or(&BFieldElement::zero())
         .value();
     let version_field_size = 1;
-    let size = input_field_size + output_field_size + version_field_size + Digest::LEN as u64 + 2;
+    let size = obligations_field_size
+        + input_field_size
+        + output_field_size
+        + version_field_size
+        + Digest::LEN as u64
+        + 3;
 
     // Load `Claim` struct into memory
     // Notice that it's important to use the `Claim` type from Triton VM here, as it

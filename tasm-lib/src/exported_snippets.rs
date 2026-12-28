@@ -471,11 +471,11 @@ pub fn name_to_snippet(fn_name: &str) -> Option<Box<dyn BasicSnippet>> {
         "tasmlib_verifier_read_and_verify_own_program_digest_from_std_in" => {
             Some(Box::new(ReadAndVerifyOwnProgramDigestFromStdIn))
         }
-        "tasmlib_verifier_challenges_new_empty_input_and_output_59_4" => {
+        "tasmlib_verifier_challenges_new_empty_input_and_output_60_5" => {
             let num_challenges_to_sample = Challenges::SAMPLE_COUNT;
             let num_challenges_to_compute = Challenges::COUNT - num_challenges_to_sample;
-            assert_eq!(59, num_challenges_to_sample);
-            assert_eq!(4, num_challenges_to_compute);
+            assert_eq!(60, num_challenges_to_sample);
+            assert_eq!(5, num_challenges_to_compute);
             let challenge_snippet = NewEmptyInputAndOutput::new(
                 num_challenges_to_sample,
                 num_challenges_to_compute,

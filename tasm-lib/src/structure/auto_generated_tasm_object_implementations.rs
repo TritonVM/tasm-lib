@@ -3,6 +3,7 @@
 // to implement `TasmObject` for the actual type by forwarding function calls.
 
 use triton_vm::low_degree_test::stir::StirResponse;
+use triton_vm::obligation::Obligation;
 use triton_vm::prelude::*;
 
 use crate::prelude::*;
@@ -56,6 +57,19 @@ derive_tasm_object_for!(
         version: u32,
         input: Vec<BFieldElement>,
         output: Vec<BFieldElement>,
+        obligations: Vec<Obligation>,
+    }
+);
+
+derive_tasm_object_for!(
+    Obligation using FakeObligation {
+        root: Digest,
+        domain_offset: BFieldElement,
+        log2_domain_length: u32,
+        degree_bound: u32,
+        width: u32,
+        points: Vec<XFieldElement>,
+        values: Vec<XFieldElement>,
     }
 );
 

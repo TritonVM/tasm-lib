@@ -121,10 +121,10 @@ impl BasicSnippet for Pop {
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
         match self.element_type.stack_size() {
-            1 => _ = sign_offs.insert(Reviewer("ferdinand"), 0xd4846489ba587338.into()),
-            2 => _ = sign_offs.insert(Reviewer("ferdinand"), 0xd3b60aff620cb90a.into()),
-            3 => _ = sign_offs.insert(Reviewer("ferdinand"), 0xb826530bfffe84cc.into()),
-            5 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x5b45fcf89a1f8c65.into()),
+            1 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x57fb67d91e4a4550.into()),
+            2 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x9325269aa37168f.into()),
+            3 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x51409f427fff066f.into()),
+            5 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x421694673767cfb0.into()),
             _ => (),
         }
 

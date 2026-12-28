@@ -2,22 +2,22 @@
   {
     "name": "tasmlib_verifier_claim_instantiate_fiat_shamir_with_claim",
     "benchmark_result": {
-      "clock_cycle_count": 139,
-      "hash_table_height": 84,
+      "clock_cycle_count": 144,
+      "hash_table_height": 90,
       "u32_table_height": 10,
-      "op_stack_table_height": 105,
-      "ram_table_height": 12
+      "op_stack_table_height": 109,
+      "ram_table_height": 15
     },
     "case": "CommonCase"
   },
   {
     "name": "tasmlib_verifier_claim_instantiate_fiat_shamir_with_claim",
     "benchmark_result": {
-      "clock_cycle_count": 259,
-      "hash_table_height": 204,
+      "clock_cycle_count": 264,
+      "hash_table_height": 210,
       "u32_table_height": 14,
-      "op_stack_table_height": 185,
-      "ram_table_height": 212
+      "op_stack_table_height": 189,
+      "ram_table_height": 215
     },
     "case": "WorstCase"
   }

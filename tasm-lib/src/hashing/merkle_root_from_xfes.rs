@@ -201,7 +201,7 @@ impl BasicSnippet for MerkleRootFromXfes {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x64a44c5e442134ce.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xb7a9664f5eedf8de.into());
 
         sign_offs
     }

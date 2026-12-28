@@ -4,6 +4,7 @@ use crate::prelude::*;
 use crate::verifier::stark_verify::NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS;
 use crate::verifier::stark_verify::NUM_PROOF_ITEMS_PER_LDT_ROUND;
 use crate::verifier::vm_proof_iter::shared::vm_proof_iter_type;
+use triton_vm::obligation::MAX_NUM_OBLIGATIONS;
 
 /// Create a new `VmProofIter` instance.
 ///
@@ -19,9 +20,14 @@ impl New {
 
     const MAX_NUMBER_OF_LDT_ROUNDS: usize = 24;
     const SAFETY_MARGIN_PER_LDT_ROUND: usize = 1;
+    /// The items of an obligation round: the root of g, the values at its
+    /// out-of-domain points, the rows and their authentication structure, and
+    /// those of g. A direct obligation has two.
+    const MAX_NUM_PROOF_ITEMS_PER_OBLIGATION: usize = 6;
     pub const MAX_NUM_PROOF_ITEMS: usize = Self::MAX_NUMBER_OF_LDT_ROUNDS
         * (NUM_PROOF_ITEMS_PER_LDT_ROUND + Self::SAFETY_MARGIN_PER_LDT_ROUND)
-        + NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS;
+        + NUM_PROOF_ITEMS_EXCLUDING_LDT_ROUNDS
+        + MAX_NUM_OBLIGATIONS * Self::MAX_NUM_PROOF_ITEMS_PER_OBLIGATION;
 }
 
 impl BasicSnippet for New {

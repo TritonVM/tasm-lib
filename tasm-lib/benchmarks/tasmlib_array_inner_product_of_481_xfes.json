@@ -1,23 +1,23 @@
 [
   {
-    "name": "tasmlib_array_inner_product_of_478_xfes",
+    "name": "tasmlib_array_inner_product_of_481_xfes",
     "benchmark_result": {
-      "clock_cycle_count": 487,
+      "clock_cycle_count": 490,
       "hash_table_height": 300,
       "u32_table_height": 0,
       "op_stack_table_height": 5,
-      "ram_table_height": 2868
+      "ram_table_height": 2886
     },
     "case": "CommonCase"
   },
   {
-    "name": "tasmlib_array_inner_product_of_478_xfes",
+    "name": "tasmlib_array_inner_product_of_481_xfes",
     "benchmark_result": {
-      "clock_cycle_count": 487,
+      "clock_cycle_count": 490,
       "hash_table_height": 300,
       "u32_table_height": 0,
       "op_stack_table_height": 5,
-      "ram_table_height": 2868
+      "ram_table_height": 2886
     },
     "case": "WorstCase"
   }
