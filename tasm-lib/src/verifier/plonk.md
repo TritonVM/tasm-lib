@@ -771,9 +771,10 @@ no prover message between them, and the chapter's ξ follows them, so the
 chapter Obligation Soundness counts their errors in one verifier message:
 ε_μνγ + ε_D + ε_ξ, with ε_μνγ = `eps_deep_weights` of the run above and
 ε_ξ = ε_fw for the one word h₀ (the chapter's number of words is 1, as there
-are no obligation rounds at padded height 2¹⁸). This is 2^−104.64 + 2^−110.06 +
-2^−113.58 = 2^−104.61 in the proven regime and at most 2^−143.00 +
-2^−146.77 + 2^−151.94 = 2^−142.89 in the conjectured one. Both are below
+are no obligation rounds at padded height 2¹⁸). With the unrounded
+logarithms, this is 2^−104.642 + 2^−110.061 + 2^−113.585 = 2^−104.61 in the
+proven regime and at most 2^−142.998 + 2^−146.770 + 2^−151.940 = 2^−142.89
+in the conjectured one. Both are below
 `eps_rbr`, so the round-by-round error of the proof of V₂ with its
 obligations stays 2^−84.00 and 2^−142.54. In the proven regime, ε_D =
 2^−110.06 is larger than ε₁ = 2^−154.97 and ε₂ = 2^−134.78; in the
@@ -1132,6 +1133,8 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
    of V₂ must pad to at least 2¹⁸, which `Prover::set_min_padded_height`
    does; the harness does not call it, as the largest table of V₂ at the
    workload, the Hash Table, has 249,965 rows, with 2¹⁷ < 249,965 ≤ 2¹⁸
-   (row 5 of `measurements/avorai-k56.md` of triton-autoresearch, measured at
-   the commits that its report names; later commits change no code of V₂'s
-   execution).
+   (row 5 of `measurements/avorai-k56.md` of triton-autoresearch). That row
+   names triton-vm `08dd89bc` and tasm-lib `d08fb219`, before a rebase; the
+   trees of this change differ from them in formatting, tests, documentation,
+   sign-off fingerprints and the proof version, whose encoding has the same
+   length.
