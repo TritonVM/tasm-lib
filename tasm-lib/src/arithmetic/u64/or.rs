@@ -69,7 +69,7 @@ impl BasicSnippet for Or {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0xc6fb2f6fac80db38.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x97d8cf841be2d695.into());
         sign_offs
     }
 }

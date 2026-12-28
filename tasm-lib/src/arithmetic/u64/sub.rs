@@ -70,7 +70,7 @@ impl BasicSnippet for Sub {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x484698a2af66c7c5.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x196057ae0fe1ee45.into());
         sign_offs
     }
 }

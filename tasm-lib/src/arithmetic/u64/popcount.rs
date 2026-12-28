@@ -54,7 +54,7 @@ impl BasicSnippet for PopCount {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x5654cf4c256fb1c6.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xc2e77026f186eb2b.into());
         sign_offs
     }
 }

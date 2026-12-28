@@ -97,7 +97,7 @@ impl BasicSnippet for HornerEvaluation {
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
         if self.num_coefficients == 4 {
-            sign_offs.insert(Reviewer("ferdinand"), 0x444b689e9cd5dca8.into());
+            sign_offs.insert(Reviewer("ferdinand"), 0xa2a42a8578018ec3.into());
         }
 
         sign_offs

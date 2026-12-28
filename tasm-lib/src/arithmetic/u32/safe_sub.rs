@@ -66,7 +66,7 @@ impl BasicSnippet for SafeSub {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x79065170a7e6c2a2.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xbcc0f4b72b6de828.into());
         sign_offs
     }
 }

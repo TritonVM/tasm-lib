@@ -63,7 +63,7 @@ impl BasicSnippet for Xor {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x8fbe5121a48ade2e.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x28a52492717d662b.into());
         sign_offs
     }
 }

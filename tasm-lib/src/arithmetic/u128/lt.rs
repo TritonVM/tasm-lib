@@ -82,7 +82,7 @@ impl BasicSnippet for Lt {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x576f44fa192db7e7.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x5f778e0ca9787f9c.into());
         sign_offs
     }
 }

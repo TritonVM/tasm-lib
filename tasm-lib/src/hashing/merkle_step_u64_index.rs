@@ -86,7 +86,7 @@ impl BasicSnippet for MerkleStepU64Index {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x6f32658bb00057b3.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x8cc55714d301cde9.into());
         sign_offs
     }
 }

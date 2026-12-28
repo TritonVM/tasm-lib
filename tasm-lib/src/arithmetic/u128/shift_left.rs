@@ -121,7 +121,7 @@ impl BasicSnippet for ShiftLeft {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x94a534611b09b0.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x4299f72fe8b270d2.into());
         sign_offs
     }
 }
