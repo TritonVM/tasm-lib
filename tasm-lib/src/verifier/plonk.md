@@ -646,7 +646,9 @@ the round-by-round bound applies to it. The words of P are those of Lemma 2.
 k < 18, the domain of its low-degree test is smaller than D, so the
 obligations are not direct, and the verifier of Triton VM requires
 B_j ≤ d_y′ for each (chapter Obligation Soundness, section *The Obligation
-Rounds*), where d_y′ = 2ᵏ⁺¹ ≤ 2¹⁸ is the degree bound of that proof and
+Rounds*), where d_y′ ≤ 2¹⁸ is the degree bound of that proof (the
+randomized trace length of `Stark::randomized_trace_len`, at most 2¹⁸ for
+k < 18) and
 B_j = d_j − 𝗆_j = d_y − 2 = 2¹⁹ − 2 the quotient degree bound of obligation j
 (step 5 of section [The Protocol](#the-protocol)). It rejects them. For a padded height above 2¹⁸, the obligations
 are not direct, and
@@ -878,10 +880,10 @@ row of Z at a position x′ ∈ D that is not opened.
   revealed at at most 2t₀ + 2 points, the queries x, these x′, ζ and ζω,
   which leaves z, s and R unchanged.
 
-In the first two cases, each of the 𝒬 evaluations of Tip5 that a
-distinguisher makes matches the row with
+In the first two cases, each of the 𝒬_D evaluations of Tip5 that a
+distinguisher makes (a count of its own, not the 𝒬 of the notation) matches the row with
 probability at most 1/|𝔼|, so the rows of Z leak with probability at most
-|D|·𝒬/|𝔼|. For W, a row at a point x′ where the wires are not revealed
+|D|·𝒬_D/|𝔼|. For W, a row at a point x′ where the wires are not revealed
 holds a₀(x′), which is uniform given the revealed values, as the blinding
 of a₀ is uniform at the at most 2t₀ + 3 < 172 points; so the bound for W is
 the same.
@@ -1129,5 +1131,7 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
    2¹⁸ (section [Soundness](#soundness), *Other padded heights*). The prover
    of V₂ must pad to at least 2¹⁸, which `Prover::set_min_padded_height`
    does; the harness does not call it, as the largest table of V₂ at the
-   workload, the Hash Table, has 249,965 rows (row 5 of
-   `measurements/avorai-k56.md` of triton-autoresearch).
+   workload, the Hash Table, has 249,965 rows, with 2¹⁷ < 249,965 ≤ 2¹⁸
+   (row 5 of `measurements/avorai-k56.md` of triton-autoresearch, measured at
+   the commits that its report names; later commits change no code of V₂'s
+   execution).
