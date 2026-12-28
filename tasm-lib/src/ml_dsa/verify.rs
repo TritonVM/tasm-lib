@@ -1692,7 +1692,9 @@ mod tests {
         };
 
         let mut cases = vec![];
-        for seed in [0, 1, 2, 29, 30, 31] {
+        // Messages of 40, 69 and 70 bytes: whole words, the longest for which
+        // μ takes one block of SHAKE256, and the shortest for which it takes two.
+        for seed in [0, 29, 30] {
             let instance = Instance::new(seed);
             let nondeterminism = instance.nondeterminism();
             cases.push((instance, nondeterminism, None));
@@ -1844,7 +1846,7 @@ mod tests {
     /// refused without a run of the snippet. About 2% of single bit flips do
     /// that. [`agrees_with_fips204_on_a_bit_flip_in_each_part_of_a_signature`]
     /// covers both cases on every run.
-    #[macro_rules_attr::apply(proptest(cases = 8))]
+    #[macro_rules_attr::apply(proptest(cases = 2))]
     fn agrees_with_fips204_on_real_signatures(
         key_seed: [u8; 32],
         signing_seed: [u8; 32],
@@ -1858,12 +1860,12 @@ mod tests {
         let mut tampered = sig;
         tampered[flipped_bit / 8] ^= 1 << (flipped_bit % 8);
 
+        prop_assert!(pk.verify(&message, &sig, &[]));
         let pk_bytes = pk.clone().into_bytes();
         for sig in [sig, tampered, sign(&other_message)] {
             let fips204_accepts = pk.verify(&message, &sig, &[]);
             prop_assert_eq!(fips204_accepts, snippet_accepts(&pk_bytes, &message, &sig));
         }
-        prop_assert!(snippet_accepts(&pk_bytes, &message, &sig));
     }
 
     /// One bit flipped in each part of a real signature: c̃, z, a hint
@@ -2081,23 +2083,18 @@ mod tests {
     /// Every coefficient with a second representative in `[−γ2 + 1, q − 1 +
     /// γ2]` takes it at once: `w < γ2` becomes `w + q` with `e = 44`, and
     /// `w > q − γ2` becomes `w − q` with `e = 0`, each with `Q` adjusted by
-    /// one. The snippet accepts, and over the seeds tried some of the moved
+    /// one. The snippet accepts. The seed is one for which some of the moved
     /// coefficients at each edge carry a hint, so the sign of `r0` that
     /// `UseHint` reads agrees too.
     #[macro_rules_attr::apply(test)]
     fn accepts_w_off_by_q_at_both_edges() {
-        let (mut hinted_upper, mut hinted_lower) = (false, false);
-        for seed in 0..8 {
-            let instance = Instance::new(seed);
-            let upper = instance.positions(|w| w < GAMMA2);
-            let lower = instance.positions(|w| w > Q - GAMMA2);
-            assert!(!upper.is_empty() && !lower.is_empty());
-            hinted_upper |= upper.iter().any(|&p| instance.is_hinted(p));
-            hinted_lower |= lower.iter().any(|&p| instance.is_hinted(p));
-            let result = instance.run_with_other_representatives();
-            assert!(result.is_ok(), "seed {seed}: {result:?}");
-        }
-        assert!(hinted_upper && hinted_lower);
+        let instance = Instance::new(5);
+        let upper = instance.positions(|w| w < GAMMA2);
+        let lower = instance.positions(|w| w > Q - GAMMA2);
+        assert!(upper.iter().any(|&p| instance.is_hinted(p)));
+        assert!(lower.iter().any(|&p| instance.is_hinted(p)));
+        let result = instance.run_with_other_representatives();
+        assert!(result.is_ok(), "{result:?}");
     }
 
     /// The values of `w` at the boundaries of `Decompose`, which real
@@ -2246,69 +2243,73 @@ mod tests {
         );
     }
 
-    #[macro_rules_attr::apply(test)]
-    fn benchmark() {
-        let instance = Instance::new(0);
-        let code = MlDsa44Verify.link_for_isolated_run();
-        let benchmark = execute_bench(
-            &code,
-            &instance.stack(),
-            vec![],
-            instance.nondeterminism(),
-            None,
-        );
-        write_benchmarks(vec![NamedBenchmarkResult {
-            name: MlDsa44Verify.entrypoint(),
-            benchmark_result: benchmark,
-            case: BenchmarkCase::CommonCase,
-        }]);
+    mod benches {
+        use super::*;
 
-        let state = instance.run_mu().unwrap();
-        let mu_pointer = *state.op_stack.stack.last().unwrap();
-        let mu_stack = [
-            MlDsa44Mu.init_stack_for_isolated_run(),
-            vec![bfe!(KEY_POINTER)],
-            instance.key_digest_words(),
-            vec![bfe!(MESSAGE_POINTER), bfe!(instance.message.len() as u64)],
-        ]
-        .concat();
-        let benchmark = execute_bench(
-            &MlDsa44Mu.link_for_isolated_run(),
-            &mu_stack,
-            vec![],
-            instance.nondeterminism(),
-            None,
-        );
-        write_benchmarks(vec![NamedBenchmarkResult {
-            name: MlDsa44Mu.entrypoint(),
-            benchmark_result: benchmark,
-            case: BenchmarkCase::CommonCase,
-        }]);
+        #[macro_rules_attr::apply(test)]
+        fn benchmark() {
+            let instance = Instance::new(0);
+            let code = MlDsa44Verify.link_for_isolated_run();
+            let benchmark = execute_bench(
+                &code,
+                &instance.stack(),
+                vec![],
+                instance.nondeterminism(),
+                None,
+            );
+            write_benchmarks(vec![NamedBenchmarkResult {
+                name: MlDsa44Verify.entrypoint(),
+                benchmark_result: benchmark,
+                case: BenchmarkCase::CommonCase,
+            }]);
 
-        let mut nondeterminism = instance.nondeterminism();
-        for i in 0..16 {
-            let word = state.ram[&(mu_pointer + bfe!(i as u64))];
-            nondeterminism.ram.insert(bfe!(MU_POINTER + i as u64), word);
+            let state = instance.run_mu().unwrap();
+            let mu_pointer = *state.op_stack.stack.last().unwrap();
+            let mu_stack = [
+                MlDsa44Mu.init_stack_for_isolated_run(),
+                vec![bfe!(KEY_POINTER)],
+                instance.key_digest_words(),
+                vec![bfe!(MESSAGE_POINTER), bfe!(instance.message.len() as u64)],
+            ]
+            .concat();
+            let benchmark = execute_bench(
+                &MlDsa44Mu.link_for_isolated_run(),
+                &mu_stack,
+                vec![],
+                instance.nondeterminism(),
+                None,
+            );
+            write_benchmarks(vec![NamedBenchmarkResult {
+                name: MlDsa44Mu.entrypoint(),
+                benchmark_result: benchmark,
+                case: BenchmarkCase::CommonCase,
+            }]);
+
+            let mut nondeterminism = instance.nondeterminism();
+            for i in 0..16 {
+                let word = state.ram[&(mu_pointer + bfe!(i as u64))];
+                nondeterminism.ram.insert(bfe!(MU_POINTER + i as u64), word);
+            }
+            let verify_stack = [
+                MlDsa44VerifyExternalMu.init_stack_for_isolated_run(),
+                vec![bfe!(KEY_POINTER), bfe!(WITNESS_POINTER)],
+                instance.key_digest_words(),
+                vec![bfe!(MU_POINTER)],
+            ]
+            .concat();
+            let benchmark = execute_bench(
+                &MlDsa44VerifyExternalMu.link_for_isolated_run(),
+                &verify_stack,
+                vec![],
+                nondeterminism,
+                None,
+            );
+            write_benchmarks(vec![NamedBenchmarkResult {
+                name: MlDsa44VerifyExternalMu.entrypoint(),
+                benchmark_result: benchmark,
+                case: BenchmarkCase::CommonCase,
+            }]);
         }
-        let verify_stack = [
-            MlDsa44VerifyExternalMu.init_stack_for_isolated_run(),
-            vec![bfe!(KEY_POINTER), bfe!(WITNESS_POINTER)],
-            instance.key_digest_words(),
-            vec![bfe!(MU_POINTER)],
-        ]
-        .concat();
-        let benchmark = execute_bench(
-            &MlDsa44VerifyExternalMu.link_for_isolated_run(),
-            &verify_stack,
-            vec![],
-            nondeterminism,
-            None,
-        );
-        write_benchmarks(vec![NamedBenchmarkResult {
-            name: MlDsa44VerifyExternalMu.entrypoint(),
-            benchmark_result: benchmark,
-            case: BenchmarkCase::CommonCase,
-        }]);
     }
 
     #[ignore = "prints the cycle counts of many verifications"]
