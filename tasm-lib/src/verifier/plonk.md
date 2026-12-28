@@ -467,9 +467,10 @@ every opening that verifies against the root is the extracted row, unless
 the prover finds a collision or inverts Tip5. The codewords of P have this
 property for the root of P: an opening that verifies against it with a row
 other than that of P, or with a path other than that of the tree of P,
-gives a collision of Tip5 on the path. So this page takes the codewords of
-P as the committed words of the obligation of P, a root that no prover
-chooses, and applies the chapter to them (open item 7). A witness P̃ of
+gives a collision of Tip5 on the path. The root of P is a constant of
+`PlonkChecks`, which no prover chooses, so the chapter's extractor sets the
+committed words of the obligation of P to the codewords of P (section
+*Obligations* of the chapter, on roots that are constants of the program). A witness P̃ of
 degree less than d_y − 1 agrees with them, and so with P, on at least
 (1 − δ′)·|D| > d_y − 2 points of D, in all columns. P has degree less than
 n < d_y − 1 too, so each column of P̃ − P has degree at most d_y − 2 and more
@@ -1105,14 +1106,6 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
    2¹⁸, the proven regime has η = 2/|D|. The chapter uses the requirement
    for δ < 1 − √ρ, which holds for η > √ρ − √ρ₋, and √ρ − √ρ₋ < 2/|D|.
 6. The harness sizes the domain of the obligations for a proof of V₂ of
-   padded height 2¹⁸ (`PLONK_PADDED_HEIGHT`), as a local change; the
+   padded height 2¹⁸ (`PLONK_PADDED_HEIGHT`); the
    numbers of section [Soundness](#soundness) are those of 2¹⁸. The table
    of roots of the harness has the pairs of equal keys of the recursion chain only.
-7. The chapter Obligation Soundness sketches the extraction of the words of
-   the root of an obligation from the prover's queries to Tip5, for roots
-   that the prover chooses (section *Obligations* of that chapter). For the
-   root of P, a constant of `PlonkChecks`, Lemma 2 takes the codewords of P
-   as the words, on the ground that the chapter uses its extractor only
-   through the property that every verified opening is the extracted row.
-   The chapter states neither that this is the only property it uses nor a
-   rule for roots that no prover chooses.
