@@ -171,8 +171,8 @@ number |G_c| of points of the quotient set G_c of full round c (0 in the
 first call), a flag, and 0. The leaf slots of call c beyond its number of distinct folded indices are 0,
 the flag included. In such a slot, the flagged inverses, of y in every call
 and of x and of γ_S^𝗄 − y after the first call, are 0 by a gate, and the gate
-of N multiplies by the flag A_S(γ_S), or, in the final call, the final
-polynomial at γ_S. The divisions of the slot are then:
+of N multiplies A_S(γ_S), or, in the final call, the final polynomial at
+γ_S, by the flag. The divisions of the slot are then:
 
 - in the first call, the fold divides by α_c − 0, for the folding
   randomness α_c of call c;
@@ -751,11 +751,14 @@ RS[D, d_y − 2] at radius δ, with η adjusted to that code. So
   (−147.13 for width 9, 28·ε_fw). 1/|𝔼| = 2⁻¹⁹² does not change the
   rounded values.
 
-θ₀, ψ₀, τ₀ follow μ, ν, γ with no prover message between them, and ξ
-follows them, so the chapter Obligation Soundness counts their errors in one
-verifier message: ε_μνγ + ε_D + ε_ξ, with ε_μνγ = `eps_deep_weights` of the
-run above and ε_ξ = W·ε_fw = ε_fw for the one word h₀ (W = 1, no
-obligation rounds at padded height 2¹⁸). This is 2^−104.64 + 2^−110.06 +
+In this paragraph the symbols are those of the chapters, not of this page.
+The challenges θ₀, ψ₀, τ₀ of the direct batch (chapter Obligation
+Soundness) follow the batching weights μ, ν, γ of the chapter Soundness with
+no prover message between them, and the chapter's ξ follows them, so the
+chapter Obligation Soundness counts their errors in one verifier message:
+ε_μνγ + ε_D + ε_ξ, with ε_μνγ = `eps_deep_weights` of the run above and
+ε_ξ = ε_fw for the one word h₀ (the chapter's number of words is 1, as there
+are no obligation rounds at padded height 2¹⁸). This is 2^−104.64 + 2^−110.06 +
 2^−113.58 = 2^−104.61 in the proven regime and at most 2^−143.00 +
 2^−146.77 + 2^−151.94 = 2^−142.89 in the conjectured one. Both are below
 `eps_rbr`, so the round-by-round error of the proof of V₂ with its
