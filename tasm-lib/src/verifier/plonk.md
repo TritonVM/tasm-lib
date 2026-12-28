@@ -394,8 +394,10 @@ the prover supplies in memory.
    obligations, so the key of a proof of V₂ has a term with e = 3. The domain of the
    obligations is D for a proof of V₂ of padded height 2¹⁸, a parameter of
    `PlonkChecks`. For a proof of V₂ of that padded height, the obligations
-   are direct; for one of another padded height, they are not, and get
-   obligation rounds.
+   are direct; for one of a larger padded height, they are not, and get
+   obligation rounds. For one of a smaller padded height, the verifier of
+   Triton VM rejects them (`UnsupportedObligation`: their degree bound
+   d_y − 2 exceeds that padded height's d_y; open item 7).
 
 The tests of `checks` check that the values of an instance that satisfies the
 six identities pass and give the obligations that `Obligation::stream`
@@ -467,10 +469,13 @@ every opening that verifies against the root is the extracted row, unless
 the prover finds a collision or inverts Tip5. The codewords of P have this
 property for the root of P: an opening that verifies against it with a row
 other than that of P, or with a path other than that of the tree of P,
-gives a collision of Tip5 on the path. The root of P is a constant of
-`PlonkChecks`, which no prover chooses, so the chapter's extractor sets the
-committed words of the obligation of P to the codewords of P (section
-*Obligations* of the chapter, on roots that are constants of the program). A witness P̃ of
+gives a collision of Tip5 on the path. The rows of P are computable from
+the program: `PlonkChecks` holds the root of P, and the program fixes the
+key pair, n, m and the parameters of Triton VM's STARK, from which P and
+its codewords on D are computed, as the harness does. So the chapter's rule
+for roots that are constants of the program applies (section *Obligations*
+of the chapter): its extractor sets the committed words of the obligation
+of P to the codewords of P. A witness P̃ of
 degree less than d_y − 1 agrees with them, and so with P, on at least
 (1 − δ′)·|D| > d_y − 2 points of D, in all columns. P has degree less than
 n < d_y − 1 too, so each column of P̃ − P has degree at most d_y − 2 and more
@@ -637,8 +642,11 @@ event of the theorem of this page, in which every obligation holds on the
 extracted words, needs a challenge β, γ, r or ζ that lifts the doom, and
 the round-by-round bound applies to it. The words of P are those of Lemma 2.
 
-**Other padded heights.** The prover of V₂ chooses the padded height of its
-proof. For a padded height other than 2¹⁸, the obligations are not direct, and
+**Other padded heights.** A proof of V₂ of padded height below 2¹⁸ has a
+degree bound d_y smaller than the degree bounds d_y − 2 of the obligations,
+and the verifier of Triton VM rejects it (chapter Obligation Soundness,
+section *The Obligation Rounds*: B ≤ d_y). For a padded height above 2¹⁸, the obligations
+are not direct, and
 the proof of V₂ decides them at the radii δ_j of the obligation rounds. The
 obligations stay on D, with the degree bounds of step 5, which `PlonkChecks`
 fixes. Lemma 2 holds there: the chapter Obligation Soundness requires
@@ -699,8 +707,8 @@ degree bounds of the obligations, d_y − 1 for W and P and d_y for Z
 (step 5 of section [The Protocol](#the-protocol)), are those of the
 polynomials they bound; d_y + 1 would cost one bit of ε₂, and d_y + 2 would
 leave no useful bound. In the
-conjectured regime, the list sizes are those of the conjecture at η_B,
-2^19.06 for both, as `log2_list_size` above. log₂ |𝔼| = 3·log₂ p = 192.00.
+conjectured regime, the list sizes are at most those of the conjecture at
+η_B, 2^19.06 for both, as `log2_list_size` above. log₂ |𝔼| = 3·log₂ p = 192.00.
 The table adds the unrounded logarithms:
 
 | Regime | log₂ ℓ_W | log₂ ℓ_Z | log₂ ε₁ | log₂ ε₂ |
@@ -1112,3 +1120,8 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
    padded height 2¹⁸ (`PLONK_PADDED_HEIGHT`); the
    numbers of section [Soundness](#soundness) are those of 2¹⁸. The table
    of roots of the harness has the pairs of equal keys of the recursion chain only.
+7. Completeness at padded heights below 2¹⁸: the verifier of Triton VM
+   rejects a proof of V₂ of such a padded height (section
+   [The Protocol](#the-protocol), step 5). An execution of V₂ whose tables all
+   have at most 2¹⁷ rows has no proof. At the workload, the Hash Table
+   has 249,965 rows.
