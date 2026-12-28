@@ -23,8 +23,8 @@ path = "tasm-object-derive"
 
 [workspace.lints.rust]
 
-# Temporary: build against the branch `autoresearch-univariate-relativity` of
+# Temporary: build against the branch `autoresearch-plonk-air-evaluation` of
 # triton-vm.
 # Replace with a released version before merging.
 [patch.crates-io]
-triton-vm = { git = "https://github.com/TritonVM/triton-vm", branch = "autoresearch-univariate-relativity" }
+triton-vm = { git = "https://github.com/TritonVM/triton-vm", branch = "autoresearch-plonk-air-evaluation" }
