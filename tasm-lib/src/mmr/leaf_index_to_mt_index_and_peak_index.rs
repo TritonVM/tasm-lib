@@ -134,7 +134,7 @@ impl BasicSnippet for MmrLeafIndexToMtIndexAndPeakIndex {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x3fdf7872f1991bcd.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x57979efb8d69545d.into());
         sign_offs
     }
 }
