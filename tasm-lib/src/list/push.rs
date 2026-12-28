@@ -124,10 +124,10 @@ impl BasicSnippet for Push {
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
         match self.element_type.stack_size() {
-            1 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x72c2751596a09c24.into()),
-            2 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x2ca5ca0e60d77e79.into()),
-            3 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x21346cbde380449b.into()),
-            5 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x1476576cd5177be0.into()),
+            1 => _ = sign_offs.insert(Reviewer("ferdinand"), 0xf47682929d7031a7.into()),
+            2 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x64bee060858eb157.into()),
+            3 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x9bb4eb2bdbf82d8a.into()),
+            5 => _ = sign_offs.insert(Reviewer("ferdinand"), 0xf25f3d99223ed147.into()),
             _ => (),
         }
 

@@ -63,7 +63,7 @@ impl BasicSnippet for WrappingSub {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0xce517fc2192ac828.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xf4623631846c98ca.into());
         sign_offs
     }
 }

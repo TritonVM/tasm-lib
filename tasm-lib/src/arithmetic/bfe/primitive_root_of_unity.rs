@@ -178,7 +178,7 @@ impl BasicSnippet for PrimitiveRootOfUnity {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0xa13b94e3ca030555.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xc2205c2386643dc5.into());
 
         sign_offs
     }

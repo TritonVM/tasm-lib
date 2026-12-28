@@ -52,7 +52,7 @@ impl BasicSnippet for IsU32 {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x663262a8bc2737f8.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x3895424503047ab3.into());
         sign_offs
     }
 }

@@ -149,6 +149,12 @@ impl Library {
         self.all_external_dependencies().concat()
     }
 
+    /// The number of words allocated with [`kmalloc`](Self::kmalloc) so far.
+    #[cfg(test)]
+    pub(crate) fn num_allocated_words(&self) -> u32 {
+        self.num_allocated_words
+    }
+
     /// Statically allocate `num_words` words of memory.
     ///
     /// # Panics

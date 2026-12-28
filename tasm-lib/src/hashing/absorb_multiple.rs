@@ -137,7 +137,7 @@ impl BasicSnippet for AbsorbMultiple {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x13be7fc5945047c9.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x5750949b6bb36c28.into());
         sign_offs
     }
 }

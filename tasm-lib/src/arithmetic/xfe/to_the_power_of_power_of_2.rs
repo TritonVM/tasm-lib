@@ -83,7 +83,7 @@ impl BasicSnippet for ToThePowerOfPowerOf2 {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x371d4302e572a647.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xb463d9f7ad1354b2.into());
         sign_offs
     }
 }

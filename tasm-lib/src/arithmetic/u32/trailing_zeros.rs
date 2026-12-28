@@ -106,7 +106,7 @@ impl BasicSnippet for TrailingZeros {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x1af1e2f09473d18f.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x74181f6ec8e2445c.into());
         sign_offs
     }
 }

@@ -131,11 +131,11 @@ impl BasicSnippet for SplitOff {
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
         match self.element_type.stack_size() {
-            1 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x4130398d603be9b.into()),
-            2 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x82410e01a54eca9b.into()),
-            3 => _ = sign_offs.insert(Reviewer("ferdinand"), 0xa1a17945f8aa3015.into()),
-            4 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x5ba289be8dd74193.into()),
-            5 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x35c57c7e995e8699.into()),
+            1 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x167e22d3317b49be.into()),
+            2 => _ = sign_offs.insert(Reviewer("ferdinand"), 0xf6f3b8b458c92bbe.into()),
+            3 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x606e5e5df78d7a96.into()),
+            4 => _ = sign_offs.insert(Reviewer("ferdinand"), 0xbc64ddb8616c760c.into()),
+            5 => _ = sign_offs.insert(Reviewer("ferdinand"), 0x6752eb44a52faa96.into()),
             _ => (),
         }
 

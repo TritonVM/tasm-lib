@@ -126,8 +126,13 @@ hold yet. Closing an item removes it.
 - 𝔼 is the extension field, with |𝔼| = p³.
 - y is the codeword that the verifier computes from the opened rows of the
   tables, at the queried points (C16).
-- 𝛘 are the table-linking challenges, 𝛋 the quotient weights, α the
-  out-of-domain point, and 𝛍, 𝛎, 𝛄 the DEEP weights.
+- 𝛘 are the table-linking challenges and α is the out-of-domain point. The
+  batching weights are the powers of single field elements: κ for the AIR
+  constraints, so constraint j has weight κʲ, and μ, ν, γ for the DEEP
+  quotients, so trace column i has weight μⁱ, randomized segment i has weight
+  νⁱ, and DEEP word j has weight γʲ. The chapter
+  [Soundness](https://github.com/TritonVM/triton-vm/blob/master/specification/src/soundness.md)
+  defines them in rounds 2 and 4.
 - k = 4, the number of segments of the quotient, not to be confused with the
   folding factor 𝗄. The quotient is split into the k + 1 segments s₀, …, s_k.
   The prover claims the values σᵢ for sᵢ(αᵏ), 0 ≤ i < k, and τᵢ for sᵢ((ζα)ᵏ),
@@ -376,11 +381,11 @@ The two verifiers absorb and squeeze in this order:
 | 3 | dequeue `MerkleRoot` (main) | `DequeueNextAs` |
 | 4 | `sample_scalars(Challenges::SAMPLE_COUNT)`: 𝛘 | `NewGenericDynClaim` |
 | 5 | dequeue `MerkleRoot` (auxiliary) | `DequeueNextAs` |
-| 6 | `sample_scalars(NUM_CONSTRAINTS)`: 𝛋 | `SampleScalarsStaticLengthDynMalloc` |
+| 6 | `sample_scalars(1)`: κ | `SampleScalarsStaticLengthDynMalloc`, with `num_elements: 1` |
 | 7 | dequeue `MerkleRoot` (quotient) | `DequeueNextAs` |
 | 8 | `sample_scalars(1)`: α | `SampleScalarOne` |
 | 9 | dequeue 4 out-of-domain rows, 2 out-of-domain quotient segments | `DequeueNextAs`, six calls |
-| 10 | `LinearCombinationWeights::sample`: 𝛍, 𝛎, 𝛄 | `SampleScalarsStaticLengthDynMalloc` |
+| 10 | `LinearCombinationWeights::sample`, which is `sample_scalars(3)`: μ, ν, γ | `SampleScalarsStaticLengthDynMalloc`, with `num_elements: 3` |
 | 11 | `Stir::verify`: dequeue `MerkleRoot` | `DequeueNextAs` |
 | 12 | for each full round i: `sample_scalars(1)`: zᵢ₋₁; dequeue `MerkleRoot`; `sample_scalars(sᵢ)`; dequeue `StirOutOfDomainValues`; `sample_indices`; dequeue `StirResponse`; `sample_scalars(1)`: ψᵢ | `StirVerify`, `round_loop`: `SampleScalarOne`, `DequeueNextAs`, `SampleScalars`, `DequeueNextAs`; `process_queries`: `sample_loop` or `sample_loop_out`, `dequeue_response`; `SampleScalarOne` |
 | 13 | final round: `sample_scalars(1)`: z_M; dequeue `Polynomial` | `StirVerify`, `final_round`: `SampleScalarOne`, `DequeueNextAs` |
@@ -523,22 +528,50 @@ in the tasm verifier, `StirVerify` returns them. The leaf of a row is
 since the row has static length, `sponge_init`, absorbing and `sponge_squeeze`
 is `hash_varlen`.
 
-In C16, y(x) uses the weights sampled in step 10 of the transcript. They lie in
-memory from `*beqd_ws` on, in the order of `LinearCombinationWeights::sample`:
-first 𝛍 (main columns, then auxiliary columns), then ν₀, …, ν₄, then
-γ₀, …, γ₃. The value y(x) is γ₀ e₀ + γ₁ e₁ + γ₂ e₂ + γ₃ e₃, with the four DEEP
-values e₀, …, e₃ below. Each is a quotient (v(β) − v(x)) / (β − x). Here v is
+In C16, y(x) uses the weights that step 10 of the transcript samples. The Rust
+verifier expands μ, ν and γ into one weight per batched word in
+`LinearCombinationWeights::sample`: μ⁰, …, μ^(w−1) for the w main and auxiliary
+columns, then ν⁰, …, ν⁴, then γ⁰, …, γ³. The value y(x) is
+γ⁰ e₀ + γ¹ e₁ + γ² e₂ + γ³ e₃, with the four DEEP values e₀, …, e₃ below.
+
+The tasm verifier addresses its weights by the same slot numbers, counting
+extension field elements from `*beqd_ws`, but writes only the slots it reads.
+It never writes a power of μ: `HornerOfTwoRows` takes μ, μ² and μ³ from the
+stack, so the w weights of the main and auxiliary columns, slots 0 to w−1, stay
+unwritten, and `write_alpha_powers` puts μ, μ² and μ³ into slots 0, 1 and 2 of
+the region that step 10 sampled. The remaining slots hold, written by
+`write_powers` and `write_powers_times_top` in this order:
+
+| Slots | Contents | Read for |
+| :--- | :--- | :--- |
+| w + 5 to w + 8 | γ⁰, γ¹, γ², γ³ | the four DEEP words |
+| w to w + 3 | −γ²·ν⁰, …, −γ²·ν³ | e₂, the segments s₀ to s₃ |
+| w + 9 to w + 12 | −γ³·ν¹, …, −γ³·ν⁴ | e₃, the segments s₁ to s₄ |
+
+Slot w + 4, the fifth segment weight, is read for neither e₂ nor e₃ and is left
+unwritten. The Rust verifier's layout ends at slot w + 8; the four slots
+w + 9 to w + 12 are the tasm verifier's own, so its region is larger by four
+slots. The order matters: step 10 samples μ, ν and γ into slots 0, 1 and 2,
+and `write_alpha_powers` overwrites slots 1 and 2, so it runs after the two
+writes that read ν and γ from there.
+
+Folding γ² into the segment weights of e₂, and γ³ into those of e₃, saves two
+multiplications of the assembled DEEP value by a weight, since y(x) needs γ²e₂
+and γ³e₃. The sign is folded in with them: `Stark::deep_update` computes
+(v(x) − v(β)) / (x − β), and the tasm verifier computes the same quotient with
+numerator and denominator negated, as the end of this section states. Each is a quotient (v(β) − v(x)) / (β − x). Here v is
 a linear combination of columns or segments, v(x) is its value on the opened
 row at x, and v(β) is its value on the out-of-domain row or segments, as the
 prover sent them.
 
-- e₀ and e₁: v is the combination of the main and auxiliary columns with 𝛍,
-  and β is α for e₀, gα for e₁. The tasm verifier computes v(x) with
-  `InnerProductOfThreeRowsWithWeights` (`MainElementType::Bfe`), and v(α) and
-  v(gα) once, before the loop, with `MainElementType::Xfe`. The Rust verifier
-  computes v(x) with `linearly_sum_main_and_aux_row`.
-- e₂: v = ν₀ s₀ + … + ν₃ s₃, and β = αᵏ.
-- e₃: v = ν₁ s₁ + … + ν₄ s₄, and β = (ζα)ᵏ.
+- e₀ and e₁: v is the combination of the main and auxiliary columns with the
+  powers of μ, and β is α for e₀, gα for e₁. The tasm verifier computes v(x)
+  with `HornerOfTwoRows { main_is_extension: false }`, and v(α) and v(gα) once,
+  before the loop, with `main_is_extension: true`. Horner's rule evaluates the
+  same polynomial in μ that the Rust verifier sums term by term in
+  `linearly_sum_main_and_aux_row`, so the two agree for every row.
+- e₂: v = ν⁰ s₀ + … + ν³ s₃, and β = αᵏ.
+- e₃: v = ν¹ s₁ + … + ν⁴ s₄, and β = (ζα)ᵏ.
 
 For e₂ and e₃, the tasm verifier uses `InnerProductOfXfes { length: 4 }`, on
 the opened segments and on the out-of-domain segments. The Rust verifier

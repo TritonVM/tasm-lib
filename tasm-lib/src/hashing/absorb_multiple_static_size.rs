@@ -15,7 +15,7 @@ impl AbsorbMultipleStaticSize {
         (self.size + 1).next_multiple_of(RATE)
     }
 
-    fn num_absorbs_before_pad(&self) -> usize {
+    pub(crate) fn num_absorbs_before_pad(&self) -> usize {
         self.padded_length() / RATE - 1
     }
 
@@ -23,7 +23,7 @@ impl AbsorbMultipleStaticSize {
         self.size - self.num_absorbs_before_pad() * RATE
     }
 
-    fn read_remainder_and_pad(&self) -> Vec<LabelledInstruction> {
+    pub(crate) fn read_remainder_and_pad(&self) -> Vec<LabelledInstruction> {
         let num_zeros = self.padded_length() - self.size - 1;
         let adjust_read_pointer = match self.num_remaining_words() {
             0 | 1 => triton_asm!(),
