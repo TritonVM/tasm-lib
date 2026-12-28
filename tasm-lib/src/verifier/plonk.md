@@ -712,8 +712,8 @@ The run above gives the round-by-round error of the proof of V₂ without
 obligations at padded height 2¹⁸: `eps_rbr` = 2^−84.00 in the proven regime
 and 2^−142.54 in the conjectured one. The conjectured value is `eps_shift`
 = −142.53990, the largest over the full rounds i of the error
-ε_shift,i := (1 − δ_{i−1})^{t_{i−1}} + err*(d_i, ρ_i, δ_i, t_{i−1} + s_i + 1)
-+ err*(d_i/𝗄, ρ_i, δ_i, 𝗄) of the chapter STIR Soundness. The rows
+ε_shift,i := (1 − δ_{i−1})^{t_{i−1}} + err*(d_i, ρ_i, δ_i,
+t_{i−1} + s_i + 1) + err*(d_i/𝗄, ρ_i, δ_i, 𝗄) of the chapter STIR Soundness. The rows
 `eps_shift_queries`, `eps_degree_correction` and `eps_shift_fold` are the
 maxima over the full rounds of the three terms, each in its own round, so
 their sum is an upper bound on `eps_shift`: 2^−142.59 (that is,
