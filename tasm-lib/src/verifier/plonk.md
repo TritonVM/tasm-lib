@@ -771,8 +771,8 @@ no prover message between them, and the chapter's ξ follows them, so the
 chapter Obligation Soundness counts their errors in one verifier message:
 ε_μνγ + ε_D + ε_ξ, with ε_μνγ = `eps_deep_weights` of the run above and
 ε_ξ = ε_fw for the one word h₀ (the chapter's number of words is 1, as there
-are no obligation rounds at padded height 2¹⁸). With the unrounded
-logarithms, this is 2^−104.642 + 2^−110.061 + 2^−113.585 = 2^−104.61 in the
+are no obligation rounds at padded height 2¹⁸). With the logarithms to
+three decimals, this is 2^−104.642 + 2^−110.061 + 2^−113.585 = 2^−104.61 in the
 proven regime and at most 2^−142.998 + 2^−146.770 + 2^−151.940 = 2^−142.89
 in the conjectured one. Both are below
 `eps_rbr`, so the round-by-round error of the proof of V₂ with its
@@ -1131,10 +1131,13 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
 7. The verifier of Triton VM rejects a proof of V₂ of padded height below
    2¹⁸ (section [Soundness](#soundness), *Other padded heights*). The prover
    of V₂ must pad to at least 2¹⁸, which `Prover::set_min_padded_height`
-   does; the harness does not call it, as the largest table of V₂ at the
-   workload, the Hash Table, has 249,965 rows, with 2¹⁷ < 249,965 ≤ 2¹⁸
-   (row 5 of `measurements/avorai-k56.md` of triton-autoresearch). That row
-   names triton-vm `08dd89bc` and tasm-lib `d08fb219`, before a rebase; the
-   trees of this change differ from them in formatting, tests, documentation,
-   sign-off fingerprints and the proof version, whose encoding has the same
-   length.
+   does. The harness does not call it: in row 5 of
+   `measurements/avorai-k56.md` of triton-autoresearch, measured at
+   triton-vm `08dd89bc` and tasm-lib `d08fb219`, the largest table of V₂,
+   the Hash Table, has 249,965 rows, with 2¹⁷ < 249,965 ≤ 2¹⁸. Later
+   commits change the proof version, and so the challenges and, slightly,
+   the table heights: in the benchmarks of `StarkVerify`, commit
+   "Update sign-off fingerprints and benchmarks for proof version 12", by at
+   most 966 rows or 3.6 %. For a padded height of 2¹⁷, the Hash Table of
+   V₂ would have to lose 249,965 − 131,072 = 118,893 rows, 47.6 % of its
+   rows; no measurement shows the heights at the current commits.
