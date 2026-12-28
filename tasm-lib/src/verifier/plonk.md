@@ -166,12 +166,13 @@ the obligations. Section [Agreement](#agreement) matches the gates with these
 checks.
 
 A leaf slot of call c holds a leaf and its leaf record: the root x of the
-leaf, y := x^𝗄, (x/ν)^{|G|+1} for a root ν of unity of order 𝗄 and the
-number |G| of points of the quotient set G of the previous round (0 in the
+leaf, y := x^𝗄, (x/ν)^{|G_c|+1} for a root ν of unity of order 𝗄 and the
+number |G_c| of points of the quotient set G_c of full round c (0 in the
 first call), a flag, and 0. The leaf slots of call c beyond its number of distinct folded indices are 0,
 the flag included. In such a slot, the flagged inverses, of y in every call
 and of x and of γ_S^𝗄 − y after the first call, are 0 by a gate, and the gate
-of N multiplies A_S(γ_S) by the flag. The divisions of the slot are then:
+of N multiplies by the flag A_S(γ_S), or, in the final call, the final
+polynomial at γ_S. The divisions of the slot are then:
 
 - in the first call, the fold divides by α_c − 0, for the folding
   randomness α_c of call c;
@@ -451,9 +452,24 @@ u, and ℓ_Z that of List(u, d_y) over 8-tuples u, at radius δ.
 pair of keys of the two records.
 
 *Proof.* The root of P is the entry of the table of `PlonkChecks` for the pair
-of keys, a constant of `PlonkChecks`, the root of the codewords of P on D. Every opening that verifies against it is a value of
-these codewords, unless the prover has found a collision of Tip5; so the
-committed words of the obligation are the codewords of P. A witness P̃ of
+of keys, a constant of `PlonkChecks`: the root of the Merkle tree whose leaf
+r is the hash of the row of the codewords of P at the r-th point of D. By
+the definition of the chapter Obligation Soundness (section *Obligations*),
+the functions of the obligation are the words whose rows hash to the
+leaves; these are the codewords of P, and any other such words give a
+collision of Tip5. The extractor that the chapter sketches for the compiled
+proof does not use these words: it reads a row only where it finds the leaf
+among the prover's queries to Tip5, and sets the other rows to 0. A prover
+need not hash the rows of P, since the root and the authentication paths
+of P are constants that it can copy, so the extracted words can differ from
+the codewords of P. The chapter uses its extractor through one property:
+every opening that verifies against the root is the extracted row, unless
+the prover finds a collision or inverts Tip5. The codewords of P have this
+property for the root of P: an opening that verifies against it with a row
+other than that of P, or with a path other than that of the tree of P,
+gives a collision of Tip5 on the path. So this page takes the codewords of
+P as the committed words of the obligation of P, a root that no prover
+chooses, and applies the chapter to them (open item 7). A witness P̃ of
 degree less than d_y − 1 agrees with them, and so with P, on at least
 (1 − δ′)·|D| > d_y − 2 points of D, in all columns. P has degree less than
 n < d_y − 1 too, so each column of P̃ − P has degree at most d_y − 2 and more
@@ -597,8 +613,28 @@ PLONK proof, which starts after the binding words. So
   collision of Tip5, and some x̂_j or ŷ_j fails its relation]
     ≤ 𝒬·max(ε₁, ε₂) + 𝒬²/|𝔽|¹⁰ + 3(𝒬² + 1)/|𝔽|⁵.
 
-This needs, as the chapter Obligation Soundness does, that the roots fix the
-committed words through its extractor.
+*How the cited theorem applies.* The theorem of section *From IOP to
+Non-Interactive Proof* (Block et al., Theorem 3.15; Chiesa–Yogev, Theorems
+26.1.1 and 31.3.1, with a straight-line extractor) bounds by
+𝒬·ε_rbr + 3(𝒬² + 1)/|𝔽|⁵ the probability that the compiled prover ends with
+a transcript whose state is not doomed after starting doomed, for a doom
+function of the transcript and of the oracle words, the words that the
+extractor reads from the prover's queries to Tip5. Here the oracle words are
+u_W and u_Z of the roots of W and Z, which the chapter Obligation Soundness
+treats in the same way: a root of an obligation counts as a message of the
+prover, and its words are those that the extractor reads (section
+*Obligations* of that chapter). They are fixed when the root is absorbed:
+a leaf that the prover hashes after it has output the root inverts Tip5,
+which the second term counts. The doom of this page after ζ ends in two
+cases: `PlonkChecks` rejects, or some obligation does not hold at radius δ
+on the extracted words. The second case is the doomed start of the proof of
+V₂ in that chapter (section *The State Function*: "a false claim
+starts doomed: either the component of the claim without obligations is
+doomed, or some obligation does not hold, and its component is doomed"),
+whose knowledge error that chapter bounds, with the same extractor. So the
+event of the theorem of this page, in which every obligation holds on the
+extracted words, needs a challenge β, γ, r or ζ that lifts the doom, and
+the round-by-round bound applies to it. The words of P are those of Lemma 2.
 
 **Other padded heights.** The prover of V₂ chooses the padded height of its
 proof. For a padded height other than 2¹⁸, the obligations are not direct, and
@@ -671,15 +707,63 @@ The table adds the unrounded logarithms:
 | Proven | 17.42 | 18.00 | 17.42 + 19.62 − 192.00 = −154.97 | 17.42 + 18.00 + 21.81 − 192.00 = −134.78 |
 | Conjectured | 19.06 | 19.06 | 19.06 + 19.62 − 192.00 = −153.32 | 19.06 + 19.06 + 21.81 − 192.00 = −132.07 |
 
-In the proven regime, ε₁ and ε₂ are below the round-by-round error of the
-proof of V₂ at padded height 2¹⁸, 2^−84.00 (`eps_rbr` of the run above). In
-the conjectured regime, ε₂ is larger than the round-by-round error of the
-proof of V₂ at padded height 2¹⁸, 2^−142.54, so ε₂ determines the
-conjectured security of V₂ (open item 4). That error is `eps_shift`, the
-largest over the full rounds of the sum of the query term, the
-degree-correction term and the folding term of a round: 2^−142.59
-(`eps_shift_queries`, (1 − δ₀)^{t₀} = (1/4 + 2^−4.10)^{84}) + 2^−147.37
-(`eps_degree_correction`) + 2^−153.99 (`eps_shift_fold`) = 2^−142.54.
+The run above gives the round-by-round error of the proof of V₂ without
+obligations at padded height 2¹⁸: `eps_rbr` = 2^−84.00 in the proven regime
+and 2^−142.54 in the conjectured one. The conjectured value is `eps_shift`
+= −142.53990, the largest over the full rounds i of the error
+ε_shift,i := (1 − δ_{i−1})^{t_{i−1}} + err*(d_i, ρ_i, δ_i, t_{i−1} + s_i + 1)
++ err*(d_i/𝗄, ρ_i, δ_i, 𝗄) of the chapter STIR Soundness. The rows
+`eps_shift_queries`, `eps_degree_correction` and `eps_shift_fold` are the
+maxima over the full rounds of the three terms, each in its own round, so
+their sum is an upper bound on `eps_shift`: 2^−142.59 (that is,
+(1 − δ₀)^{t₀} = (1/4 + 2^−4.10)^{84}) + 2^−147.37 + 2^−153.99 = 2^−142.54.
+Here it equals `eps_shift`, so the three maxima fall in the same round.
+
+The obligations of V₂ add the error ε_D of the direct batch (chapter
+Obligation Soundness, section *Direct Batch*):
+
+  ε_D = 1/|𝔼| + (n_D − 1 + Σ_j (d_y − d_j + 𝗆_j))·ε_fw
+        + Σ_j err*(d_j − 𝗆_j, ρ′_j, δ, c_j),
+
+with n_D = 3 direct obligations, d_y − d_j + 𝗆_j = d_y − B_j = 2 for each
+(step 5 of section [The Protocol](#the-protocol)), and widths c_j = 6, 8
+and 17 (9 if the keys are equal). err*(d_j − 𝗆_j, ρ′_j, δ, c_j) is
+(c_j − 1)·ε′_fw, with ε′_fw the false witness probability of
+RS[D, d_y − 2] at radius δ, with η adjusted to that code. So
+ε_D = 1/|𝔼| + 8·ε_fw + (5 + 7 + 16)·ε′_fw = 1/|𝔼| + 8·ε_fw + 28·ε′_fw
+(20·ε′_fw for width 9).
+
+- *Proven regime* (section *Proven Regime* of the chapter Soundness,
+  ε_fw = (8/3)·|D|·θ³/(ρ₋·(|𝔼| − 1)) with
+  θ = max(⌈√ρ₋/(2η)⌉, 3) + 1/2). For RS[D, d_y]: η = 2⁻²⁰, ρ₋ = (d_y − 1)/|D|,
+  θ = 2¹⁸ + 1/2, log₂ ε_fw = log₂(8/3) + 21 + 3·18.00 + 2.00 − 192.00 =
+  −113.58. For RS[D, d_y − 2] at the same radius:
+  ρ′₋ = (d_y − 3)/|D|, η′ = (1 − δ) − √ρ′₋ = 2⁻¹⁹ with
+  1 − δ = (2²⁰ + 1)/|D|, θ′ = 2¹⁷ + 1/2, and log₂ ε′_fw = −116.58. So
+  log₂ ε_D = log₂(8·2^−113.58 + 28·2^−116.58) = −110.06 (−110.19 for
+  width 9).
+- *Conjectured regime* (ε_fw = ℓ·|D|/(|𝔼| − 1)). For RS[D, d_y],
+  ℓ = 2^19.06 (`log2_list_size` of the run above), so
+  log₂ ε_fw = 19.06 + 21 − 192.00 = −151.94. For RS[D, d_y − 2], the rate
+  is smaller and η′ = η + 2/|D| larger, so ε′_fw ≤ ε_fw, and
+  ε_D ≤ 36·ε_fw: log₂ ε_D ≤ log₂ 36 − 151.94 = 5.17 − 151.94 = −146.77
+  (−147.13 for width 9, 28·ε_fw). 1/|𝔼| = 2⁻¹⁹² does not change the
+  rounded values.
+
+θ₀, ψ₀, τ₀ follow μ, ν, γ with no prover message between them, and ξ
+follows them, so the chapter Obligation Soundness counts their errors in one
+verifier message: ε_μνγ + ε_D + ε_ξ, with ε_μνγ = `eps_deep_weights` of the
+run above and ε_ξ = W·ε_fw = ε_fw for the one word h₀ (W = 1, no
+obligation rounds at padded height 2¹⁸). This is 2^−104.64 + 2^−110.06 +
+2^−113.58 = 2^−104.61 in the proven regime and at most 2^−143.00 +
+2^−146.77 + 2^−151.94 = 2^−142.89 in the conjectured one. Both are below
+`eps_rbr`, so the round-by-round error of the proof of V₂ with its
+obligations stays 2^−84.00 and 2^−142.54. In the proven regime, ε_D =
+2^−110.06 is larger than ε₁ = 2^−154.97 and ε₂ = 2^−134.78; in the
+conjectured regime, ε_D = 2^−146.77 is larger than ε₁ = 2^−153.32 and
+smaller than ε₂ = 2^−132.07. In the proven regime, ε₁ and
+ε₂ are below 2^−84.00. In the conjectured regime, ε₂ is larger than
+2^−142.54, so ε₂ determines the conjectured security of V₂ (open item 4).
 
 ## Completeness
 
@@ -745,23 +829,46 @@ W and Z at x; the quotients there are functions of the wires at x and of z
 and s at x and ωx. The obligations give W and Z at ζ and Z at ζω; the
 quotients at ζω are functions of the wires at ζω and of z and s at ζω and
 ζω². So a wire is revealed at most at the t₀ + 2 points x, ζ and ζω, and z
-and s at most at the 2t₀ + 3 points x, ωx, ζ, ζω and ζω². The test
+and s at most at the 2t₀ + 3 points x, ωx, ζ, ζω and ζω². Paragraph
+*Authentication paths* counts up to t₀ further rows of Z as revealed, which
+reveal the wires at up to 2t₀ + 2 points. The test
 `blinding_covers_the_revealed_points_of_every_padded_height` checks
 2t₀ + 3 < 172 for the parameters of every padded height, so each of z and s
 keeps at least one coefficient of φ that the revealed values do not
-determine.
+determine, and so does each wire.
 
 **Authentication paths.** The Merkle trees of W and Z are not salted, so the
 authentication paths reveal the digests of rows that are not opened. As in
 section *Zero-Knowledge IOP to Zero-Knowledge IP* of the chapter
 Zero-Knowledge of triton-vm, a distinguisher learns a row from its digest
-only if it hashes that row. At a row x that is not opened, z(x) is uniform
-given the revealed values, by the coefficient of φ that they leave free, so
-each of 𝒬 evaluations of Tip5 matches one of the |D| rows of Z with
-probability at most 1/|𝔼|, and the rows of Z leak with probability at most
-|D|·𝒬/|𝔼|.
-The wires keep 172 − (t₀ + 2) free coefficients each, so the bound for W is
-smaller.
+only if it hashes that row. Let R be the set of the at most 2t₀ + 3 points
+x, ωx, ζ, ζω and ζω², over the first-round queries x, at which the revealed
+values determine z and s (paragraph *Blinding*). For any point x′ ∉ R, the
+blinding φ of z is uniform at the at most 2t₀ + 4 ≤ 172 points R ∪ {x′},
+so z(x′) is uniform given the revealed values, and so is s(x′). Consider a
+row of Z at a position x′ ∈ D that is not opened.
+
+- If x′ ∉ R, the row holds z(x′), which is uniform given the revealed
+  values.
+- If x′ = ωx for a query x, and ωx′ ∉ R, the row holds t_{s,1}(x′), which
+  is s(ωx′)·(x′ − ω^{n−1})/Z_H(x′) plus values at x′. The factor of
+  s(ωx′) is not 0, as x′ ∈ D lies outside H, and s(ωx′) is uniform given
+  the revealed values and the other words of the row, which depend on s
+  only through s(x′) ∈ s(R). So t_{s,1}(x′) is uniform.
+- Otherwise x′ = ωx and ωx′ ∈ R. ωx′ is not ζ, ζω or ζω², which lie
+  outside 𝔽 ⊇ D except with probability 1/p², and not ωx″ for a query
+  x″, as x″ = x′ is not opened. So ωx′ = x″ for a query x″, and the row
+  is a function of z and s at x′ and ωx′, both in R, and of the wires at
+  x′. This section counts such a row as revealed. The wires are then
+  revealed at at most 2t₀ + 2 points, the queries x, these x′, ζ and ζω,
+  which leaves z, s and R unchanged.
+
+In the first two cases, each of 𝒬 evaluations of Tip5 matches the row with
+probability at most 1/|𝔼|, so the rows of Z leak with probability at most
+|D|·𝒬/|𝔼|. For W, a row at a point x′ where the wires are not revealed
+holds a₀(x′), which is uniform given the revealed values, as the blinding
+of a₀ is uniform at the at most 2t₀ + 3 < 172 points; so the bound for W is
+the same.
 
 **The quotients.** Each t_C at a revealed point y is C(y)/Z_H(y), a function
 of the values of W, z and s at y and ωy, of P, of the challenges, and, for
@@ -840,10 +947,12 @@ of `Shape::new(κ)` for the key κ of the record:
   which equal those of `Stark::stir` (agreement of module `verifier`, test
   `parameters_in_memory_match_rust`, for every h from 8 to 28), and
   `Shape::new` takes its parameters from `Stark::stir` through `stir_for`.
-  So `cells` is a constant of the key. Of the M full rounds, round i, for
-  0 ≤ i < M, has t_i
-  in-domain and s_i out-of-domain queries; the final round has t_M queries;
-  t₀ is `Stir::num_first_round_queries`, which equals `Shape::t0` for every
+  So `cells` is a constant of the key. The rounds are numbered as in the
+  agreement of module `verifier`: full round i, for 1 ≤ i ≤ M, reads
+  t_{i−1} in-domain queries and samples s_i out-of-domain points, and the
+  final round M + 1 reads t_M in-domain queries. Call c, for 0 ≤ c ≤ M,
+  processes the queries of round c + 1, so it has t_c in-domain queries,
+  and `Shape::rounds` holds (t_{i−1}, s_i) at index i − 1. t₀ is `Stir::num_first_round_queries`, which equals `Shape::t0` for every
   h from 8 to 28 (`print_circuit_sizes`).
 - *The scalars* (`defer_before_stir` in `stark_verify.rs`): one region of
   elements of 𝔼, of `scalar::FIXED` + 1 + 4M cells, all filled, as
@@ -859,11 +968,11 @@ of `Shape::new(κ)` for the key κ of the record:
   agreement of module `verifier`). So it is at most t, and fixed by the
   transcript.
 - *Per full round i* (`defer_rounds`): two regions of elements of 𝔼 of
-  t_i + s_i cells for A_S and M_S, whose filled cells are the number |G| of
-  points of the quotient set G, the count of the call plus s_i
-  (`precompute`), at most t_i + s_i; and one of elements of 𝔼 of 2s_i cells,
-  all filled, for the out-of-domain points and answers: `collect_ood` takes
-  s_i of them, the number that 681 checks.
+  t_{i−1} + s_i cells for A_S and M_S, whose filled cells are the number
+  |G_i| of points of the quotient set G_i, the count of call i − 1 plus s_i
+  (`precompute`), at most t_{i−1} + s_i; and one of elements of 𝔼 of 2s_i
+  cells, all filled, for the out-of-domain points and answers:
+  `collect_ood` takes s_i of them, the number that 681 checks.
 - *The final round* (`finish_deferred`): two regions of elements of 𝔼 of
   `Stir::final_degree` + 1 cells, the final polynomial and H_S, whose filled
   cells are the length of the final polynomial, an item of the proof, which
@@ -930,19 +1039,20 @@ the flag is 1, so each flagged inverse is an inverse, as `invert` and
   others, with the quotient values q_l, a = α_c/x, υ = ψ·x, and ψ and χ_l from the
   scalars of the previous round, as `fold_dc`;
 - the answer μ·F with μ := (α_c^𝗄/y − 1)/𝗄, as `answer`;
-- (A_S(γ_S) − μ·F)/(γ_S − y) for N, and the factor γ_S − y for Z, as
-  `node_loop`;
+- (A_S(γ_S) − μ·F)/(γ_S − y) for N, with the final polynomial in place of
+  A_S in the final call, and the factor γ_S − y for Z, as `node_loop`;
 - after the first call, Σ_l (v_l − Z·q_l)/(γ_S − x·ν^l) for W, as
   `w_steps`, and 1/(γ_S^𝗄 − y) for SW, as `sw_loop`.
 
 The other slots add 0 and the factor 1 (section
 [The Deferred Checks](#the-deferred-checks)). The out-of-domain pairs of a
 full round add (A_S(γ_S) − answer)/(γ_S − point) to N and γ_S − point to Z,
-as `ood_loop`. So N, Z, W and SW are the values of `StirVerify`. Call c < M
-processes the queries of full round c + 1 of the M full rounds, and call M
-those of the final round. The assertion of call c ≥ 1,
+as `ood_loop`. So N, Z, W and SW are the values of `StirVerify`. Call c
+processes the queries of round c + 1, in the numbering of paragraph *The
+regions of the record*. The assertion of call c, for 1 ≤ c ≤ M,
 SW·𝗄γ_S^{𝗄−1}·A_S(γ_S) + N − W − M_S(γ_S) = 0 with SW and W of call c and
-A_S, N and M_S of call c − 1, is the check 689 of `check_prev`; that of the
+A_S, N and M_S of call c − 1, is the check 689 of `check_prev` for full
+round c; that of the
 final call, H_S(γ_S) − N = 0, is the check 686 of `check_final`. The
 assertion of query q is the sum of the four DEEP quotients and of the term
 of the obligations, minus the revealed value: the comparison of C16, with
@@ -973,9 +1083,8 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
    words of a direct obligation only at its first-round queries.
 2. Obligations that are not direct reveal more points (section
    [Zero-Knowledge](#zero-knowledge)).
-3. That neither run of `StarkVerify` writes to page 0 outside its record is
-   assumed, as item 4 of the open items of module `verifier` assumes about
-   memory in general. So is that the words that `PlonkChecks` reads through
+3. This page assumes that neither run of `StarkVerify` writes to page 0
+   outside its record. It also assumes that the words that `PlonkChecks` reads through
    the pointers of record 0, the out-of-domain rows of π₀, are not written
    after the run on (c₀, π₀) absorbs them. In the harness, the encoding of
    the claims and proofs starts at address 0, the proof hints of π₀ and π₁
@@ -984,7 +1093,7 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
    PLONK proof at 3·2³⁰ + 2·2¹⁶ (`PLONK_VALUES_ADDRESS`). An encoding of
    more than 2³⁰ words would reach the proof hints of π₀, and one of more
    than 3·2³⁰ words would reach record 0, which the run on (c₀, π₀) writes
-   after it absorbs the out-of-domain rows. So is, last, that the run on
+   after it absorbs the out-of-domain rows. It assumes, last, that the run on
    (c₁, π₁) writes neither to the encoding of π₀, nor to the proof hints of
    π₀, nor to the pages that the run on (c₀, π₀) obtained from `DynMalloc`,
    where the regions of record 0 lie (section [Agreement](#agreement)).
@@ -999,3 +1108,11 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
    padded height 2¹⁸ (`PLONK_PADDED_HEIGHT`), as a local change; the
    numbers of section [Soundness](#soundness) are those of 2¹⁸. The table
    of roots of the harness has the pairs of equal keys of the recursion chain only.
+7. The chapter Obligation Soundness sketches the extraction of the words of
+   the root of an obligation from the prover's queries to Tip5, for roots
+   that the prover chooses (section *Obligations* of that chapter). For the
+   root of P, a constant of `PlonkChecks`, Lemma 2 takes the codewords of P
+   as the words, on the ground that the chapter uses its extractor only
+   through the property that every verified opening is the extracted row.
+   The chapter states neither that this is the only property it uses nor a
+   rule for roots that no prover chooses.
