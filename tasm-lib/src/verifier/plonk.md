@@ -264,7 +264,7 @@ the prover supplies in memory.
    obligation then has degree bound d_y − 2, and the obligation verifier
    corrects the three degrees to d_y with the same factor G(ψx, 3) (chapter
    Obligation Soundness). The domain of the
-   obligations is D for a proof of V₂ of padded height 2¹⁹, a parameter of
+   obligations is D for a proof of V₂ of padded height 2¹⁸, a parameter of
    `PlonkChecks`. For a proof of V₂ of that padded height, the obligations
    are direct; for one of another padded height, they are not, and get
    obligation rounds.
@@ -432,40 +432,46 @@ Soundness does, that the roots fix the committed words through its
 extractor.
 
 **Other padded heights.** The prover of V₂ chooses the padded height of its
-proof. For a padded height other than 2¹⁹, the obligations are not direct, and
+proof. For a padded height other than 2¹⁸, the obligations are not direct, and
 the proof of V₂ decides them at the radii δ_j of the obligation rounds, on the
-domain of the obligations, of size 2²². Lemma 2 holds there: its condition
+domain of the obligations, of size 2²¹. Lemma 2 holds there: its condition
 is the condition (1 − δ_j)|L| > B_j + 1 of the chapter Obligation Soundness,
 with B_j = d_y. The theorem holds with δ_j in place of δ, and with the list
 sizes at δ_j, which this page does not compute. A consumer of the claim of V₂
-that needs the numbers below accepts only proofs of V₂ of padded height 2¹⁹.
+that needs the numbers below accepts only proofs of V₂ of padded height 2¹⁸.
 
-**Numbers.** At the workload, |D| = 2²², d_y = 2²⁰, k = 2, n = 2¹⁶, and
+**Numbers.** At the workload, |D| = 2²¹ and d_y = 2¹⁹, the length of
+`stark.ldt(PLONK_PADDED_HEIGHT).initial_domain()` and
+`stark.ldt_degree_bound` for the padded height 2¹⁸ of the harness; k = 2,
+n = 2¹⁶ (`log2_n` of the harness), and
 3m = 9,495, for the largest input of the keys of the harness, N_κ = 9,494 at
-padded height 2²⁰ without a term (`print_circuit_sizes`). Then
+padded height 2²⁰ without a term; the other key, padded height 2¹⁸ with 2
+groups of exponent 3, has N_κ = 9,073 (`print_circuit_sizes`). Then
 6kn + (k − 1) + (3mk − 1) = 786,432 + 1 + 18,989 = 805,422 ≈ 2^19.62, and
-7d_y − 13 = 7,340,019 ≈ 2^22.81. The obligations need STIR
-(chapter Obligation Soundness). At padded height 2¹⁹, the optimization of the
-chapter STIR Soundness in triton-vm's `soundness_doc.rs` chooses η = 2⁻²¹ in
+7d_y − 13 = 3,670,003 ≈ 2^21.81. The obligations need STIR
+(chapter Obligation Soundness). At padded height 2¹⁸, the optimization of the
+chapter STIR Soundness in triton-vm's `soundness_doc.rs`,
+`StirParams::optimal`, chooses η = 2⁻²⁰ in
 the proven regime and η = 2^−4.10 in the conjectured one; the list sizes
 below follow from the bounds of section [Lists](#soundness) with these
-values, computed with the functions of that file. log₂ |𝔼| = 192.00.
+values, computed with the functions of that file. log₂ |𝔼| = 3·log₂ p = 192.00.
 
 | Regime | log₂ ℓ_W | log₂ ℓ_Z | log₂ ε₁ | log₂ ε₂ |
 | :--- | ---: | ---: | ---: | ---: |
-| Proven | 19.00 | 20.00 | 19.00 + 19.62 − 192.00 = −153.38 | 19.00 + 20.00 + 22.81 − 192.00 = −130.19 |
-| Conjectured | 19.06 | 19.06 | 19.06 + 19.62 − 192.00 = −153.32 | 19.06 + 19.06 + 22.81 − 192.00 = −131.07 |
+| Proven | 18.00 | 19.00 | 18.00 + 19.62 − 192.00 = −154.38 | 18.00 + 19.00 + 21.81 − 192.00 = −133.19 |
+| Conjectured | 19.06 | 19.06 | 19.06 + 19.62 − 192.00 = −153.32 | 19.06 + 19.06 + 21.81 − 192.00 = −132.07 |
 
-In the proven regime, η = 2⁻²¹ = 2/|D| leaves A = |D|/2 + 1 agreeing
+In the proven regime, η = 2⁻²⁰ = 2/|D| leaves A = |D|/2 + 1 agreeing
 points, so A² − |D|·B = |D|·(d_y − B + 1) + 1 and the bound of section
-Lists is 2^19.00 for B = d_y − 1 and 2^20.00 for B = d_y. Each unit of
+Lists is 2^18.00 for B = d_y − 1 and 2^19.00 for B = d_y. Each unit of
 degree bound above d_y subtracts |D| from A² − |D|·B: at d_y + 1, the bound
-is 2⁴², and at d_y + 2 there is none. This is why no obligation has a degree
+is 2⁴⁰, and at d_y + 2 there is none. This is why no obligation has a degree
 bound above d_y. In the
 proven regime, ε₁ and ε₂ are below the round-by-round error of the proof of
-V₂ at padded height 2¹⁹, 2^−84.00. In the conjectured regime, ε₂ is
-larger than the round-by-round error of the proof of V₂ at padded height 2¹⁹,
-2^−142.01, so ε₂ determines the conjectured security of V₂ (open item 4).
+V₂ at padded height 2¹⁸, 2^−84.00 (`eps_rbr` of `StirParams::optimal`).
+In the conjectured regime, ε₂ is larger than the round-by-round error of
+the proof of V₂ at padded height 2¹⁸, 2^−142.54, so ε₂ determines the
+conjectured security of V₂ (open item 4).
 
 ## Completeness
 
@@ -605,10 +611,9 @@ verifier accepts (c_j, π′_j). ∎
    at a second point ζ′ would square the factor (7d_y − 13)/|𝔼|, at the cost
    of the values and obligations at ζ′ and ζ′ω.
 5. The chapter Obligation Soundness requires η > 2/|D|. At padded height
-   2¹⁹, the proven regime has η = 2/|D|. The chapter uses the requirement
+   2¹⁸, the proven regime has η = 2/|D|. The chapter uses the requirement
    for δ < 1 − √ρ, which holds for η > √ρ − √ρ₋, and √ρ − √ρ₋ < 2/|D|.
 6. The harness sizes the domain of the obligations for a proof of V₂ of
    padded height 2¹⁸ (`PLONK_PADDED_HEIGHT`), as a local change; the
-   numbers of section [Soundness](#soundness) are those of 2¹⁹ and need
-   recomputing for it. The table of roots of the harness has the pairs of
-   equal keys of the recursion chain only.
+   numbers of section [Soundness](#soundness) are those of 2¹⁸. The table
+   of roots of the harness has the pairs of equal keys of the recursion chain only.
