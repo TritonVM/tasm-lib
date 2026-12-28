@@ -366,7 +366,7 @@ impl BasicSnippet for PlonkChecks {
         let omega = self.omega();
         let n = bfe!(self.n());
 
-        // Challenges. Only the inner proofs' DEEP weights bind the input.
+        // Challenges. The binding words of the records bind the input.
         let read_root = |slot| {
             format!(
                 "push 0 push 0 push 0 push 0 push 0 divine 5
@@ -396,7 +396,7 @@ impl BasicSnippet for PlonkChecks {
             s(slot::ZETA),
         );
 
-        // v = Σ_t x0[t] r^t + r^N Σ_t x1[t] r^t by Horner's rule, over the
+        // v = Σ_t x0[t] r^t + r^(3m) Σ_t x1[t] r^t by Horner's rule, over the
         // input of copy 1 and then of copy 0, each from its last element: the
         // tail in the record, then the four rows from the next auxiliary row
         // to the current main row, through the record's pointers.

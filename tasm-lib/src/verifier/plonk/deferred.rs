@@ -501,27 +501,85 @@ mod tests {
     use super::*;
     use crate::verifier::plonk::prover::Circuit;
 
+    /// Prints the sizes of the circuits of the two keys of the harness of
+    /// triton-autoresearch (`plonk` in `harness/src/programs.rs`): padded
+    /// height 2^20 without a term, and 2^18 with 2 groups of exponent 3, on
+    /// 2^16 rows, with the number m of input rows that fits the larger
+    /// input, `3m ≥ N_κ` for both.
     #[test]
     fn print_circuit_sizes() {
+        use super::super::air_inputs::NUM_AUX;
+        use super::super::air_inputs::NUM_CIRCUIT_INPUTS;
+        use super::super::air_inputs::NUM_MAIN;
+        use triton_vm::challenges::Challenges;
+        use triton_vm::table::master_table::MasterAuxTable;
+
+        println!(
+            "{NUM_MAIN} main and {NUM_AUX} auxiliary columns, {} challenges, \
+             {} constraints; NUM_CIRCUIT_INPUTS = {NUM_CIRCUIT_INPUTS}",
+            Challenges::COUNT,
+            MasterAuxTable::NUM_CONSTRAINTS,
+        );
         let stark = Stark::default();
-        for log2_padded_height in [18, 20] {
-            for term in [None, Some(Term { groups: 2, e: 3 })] {
-                let key = Key {
+
+        // Every key fits the record: at most `MAX_REGIONS` regions and
+        // `MAX_SCALARS` scalars, for every padded height and term.
+        use super::super::air_inputs::record::MAX_REGIONS;
+        use super::super::air_inputs::record::MAX_SCALARS;
+        use triton_vm::low_degree_test::LowDegreeTest;
+        let mut most = (0, 0);
+        for log2_padded_height in 8..=28 {
+            let Ok(stir) = stark.stir(1 << log2_padded_height) else {
+                continue;
+            };
+            let term = Some(Term {
+                groups: scalar::MAX_GROUPS,
+                e: 3,
+            });
+            let shape = Shape::new(
+                &stark,
+                Key {
                     log2_padded_height,
                     term,
-                };
-                let shape = Shape::new(&stark, key);
-                let cells = super::super::air_inputs::NUM_CIRCUIT_INPUTS + shape.num_cells();
-                let circuit = Circuit::with_shape(17, cells.div_ceil(3), &shape);
-                println!(
-                    "{key:?}: rounds {:?}, final t {} len {}; {cells} input cells, {} gates, {} rows",
-                    shape.rounds,
-                    shape.final_t,
-                    shape.final_len,
-                    circuit.num_gates(),
-                    circuit.num_rows(),
-                );
-            }
+                },
+            );
+            assert_eq!(stir.num_first_round_queries(), shape.t0());
+            most.0 = most.0.max(shape.regions().len());
+            most.1 = most.1.max(shape.num_scalars());
+        }
+        println!("at most {} regions and {} scalars", most.0, most.1);
+        assert!(most.0 <= MAX_REGIONS && most.1 <= MAX_SCALARS);
+
+        let keys = [
+            Key {
+                log2_padded_height: 20,
+                term: None,
+            },
+            Key {
+                log2_padded_height: 18,
+                term: Some(Term { groups: 2, e: 3 }),
+            },
+        ];
+        let shapes = keys.map(|key| Shape::new(&stark, key));
+        let num_inputs = shapes
+            .each_ref()
+            .map(|shape| NUM_CIRCUIT_INPUTS + shape.num_cells());
+        let m = num_inputs.iter().max().unwrap().div_ceil(3);
+        println!("m = {m}, 3m = {}", 3 * m);
+        for (shape, n_kappa) in shapes.iter().zip(num_inputs) {
+            assert!(n_kappa <= 3 * m);
+            let circuit = Circuit::with_shape(16, m, shape);
+            println!(
+                "{:?}: rounds {:?}, final t {} len {}; {} cells, N_κ = {n_kappa}; \
+                 {} gates, {} rows of 2^16",
+                shape.key,
+                shape.rounds,
+                shape.final_t,
+                shape.final_len,
+                shape.num_cells(),
+                circuit.num_gates(),
+                circuit.num_rows(),
+            );
         }
     }
 }

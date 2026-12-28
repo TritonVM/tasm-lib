@@ -52,9 +52,10 @@ pub mod record {
     /// row, in this order.
     pub const ROW_POINTERS: usize = 0;
 
-    /// The three weights that the verifier samples first after the check of
-    /// the quotient, 9 words, followed by a zero word: the 10 words that the
-    /// sponge of the PLONK proof absorbs for this proof.
+    /// The 10 binding words: the words that the sponge of `StirVerify`
+    /// squeezes after it has absorbed every item of the transcript and the
+    /// proof hints and has sampled its point γ. The sponge of the PLONK proof
+    /// absorbs them for this proof.
     pub const BINDING: usize = 4;
 
     /// The tail of the input, [`NUM_TAIL`] extension-field elements: the
@@ -100,8 +101,12 @@ pub fn key_code(key: &super::deferred::Key) -> u64 {
     16 * u64::from(key.log2_padded_height) + term
 }
 
-/// The input of the AIR relation of one proof, and the binding words of its
-/// transcript.
+/// The input of the AIR relation of one proof, and the three weights that the
+/// Rust verifier samples after the out-of-domain quotient segments.
+///
+/// The weights are not the binding words that a `StarkVerify` deferring the
+/// AIR writes to [`record::BINDING`]: those come from the sponge of
+/// `StirVerify`, after its point γ. Only tests use them as binding words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AirInputs {
     pub curr_main: Vec<XFieldElement>,
@@ -200,7 +205,9 @@ impl AirInputs {
         .concat()
     }
 
-    /// The 10 words that the sponge of the PLONK proof absorbs for this proof.
+    /// The three weights of `binding`, 9 words, followed by a zero word.
+    /// These are not the words of [`record::BINDING`], which a record of
+    /// `StarkVerify` holds.
     pub fn binding_words(&self) -> [BFieldElement; 10] {
         let mut words = [bfe!(0); 10];
         for (i, x) in self.binding.iter().enumerate() {

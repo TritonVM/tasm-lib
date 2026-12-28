@@ -358,7 +358,7 @@ impl Circuit {
         // The input cells beyond the input hold the variable `zero`, which
         // this gate sets to 0. Otherwise they would be free, and a free cell
         // of copy j at input index t ≥ num_inputs would enter the input
-        // accumulator with the power r^(N'·j + t) of an input of copy j + 1.
+        // accumulator with the power r^(3m·j + t), for m input rows.
         let zero = b.num_vars;
         b.num_vars += 1;
         b.assert_zero(Affine::var(zero));
@@ -582,7 +582,10 @@ pub struct CopyInput {
 }
 
 impl CopyInput {
-    /// The input of the AIR relation alone.
+    /// The input of the AIR relation alone, with the binding words of
+    /// [`AirInputs::binding_words`]. These are not the words that a record
+    /// of `StarkVerify` holds at `record::BINDING`, so a proof for such a
+    /// record takes its binding words from the record instead.
     pub fn of_air(inputs: &AirInputs) -> Self {
         Self {
             air: inputs.inputs(),
