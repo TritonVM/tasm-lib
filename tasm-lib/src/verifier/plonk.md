@@ -35,7 +35,9 @@ the construction is the theorem of section [Soundness](#soundness).
   of that code. `PlonkChecks` fixes D and d_y (`log2_domain_length`,
   `domain_offset`, `degree_bound_dy`) whatever the padded height of the
   proof of V₂; section [Soundness](#soundness) treats other padded heights.
-- 𝒬 is the number of evaluations of Tip5 that a prover makes; Q is the
+- 𝒬 is the number of evaluations of Tip5 that a prover makes, plus the
+  2|D| − 1 of each tree of P whose root `PlonkChecks` holds (two at the
+  harness), as the chapter Obligation Soundness counts them; Q is the
   out-of-domain value of the quotient of section
   [The Relation](#the-relation).
 - γ is the challenge of the PLONK proof (section [The Protocol](#the-protocol));
@@ -469,13 +471,15 @@ every opening that verifies against the root is the extracted row, unless
 the prover finds a collision or inverts Tip5. The codewords of P have this
 property for the root of P: an opening that verifies against it with a row
 other than that of P, or with a path other than that of the tree of P,
-gives a collision of Tip5 on the path. The rows of P are computable from
-the program: `PlonkChecks` holds the root of P, and the program fixes the
-key pair, n, m and the parameters of Triton VM's STARK, from which P and
-its codewords on D are computed, as the harness does. So the chapter's rule
-for roots that are constants of the program applies (section *Obligations*
-of the chapter): its extractor sets the committed words of the obligation
-of P to the codewords of P. A witness P̃ of
+gives a collision of Tip5 on the path. The statement of this page is
+about the fixed program V₂, which a consumer of its claim knows. Each entry
+of the table of roots of `PlonkChecks` is computable from that program: the
+program fixes, with the entry, its key pair, n, m and the parameters of
+Triton VM's STARK, from which P and its codewords on D are computed, as the
+harness does. So the chapter's rule for roots that are constants of the
+program applies (section *Obligations* of the chapter): its extractor sets
+the committed words of the obligation of P to the codewords of P of the
+entry that the run selects. A witness P̃ of
 degree less than d_y − 1 agrees with them, and so with P, on at least
 (1 − δ′)·|D| > d_y − 2 points of D, in all columns. P has degree less than
 n < d_y − 1 too, so each column of P̃ − P has degree at most d_y − 2 and more
@@ -643,7 +647,8 @@ extracted words, needs a challenge β, γ, r or ζ that lifts the doom, and
 the round-by-round bound applies to it. The words of P are those of Lemma 2.
 
 **Other padded heights.** A proof of V₂ of padded height below 2¹⁸ has a
-degree bound d_y smaller than the degree bounds d_y − 2 of the obligations,
+degree bound smaller than the degree bounds d_y − 2 of the obligations,
+with d_y that of padded height 2¹⁸,
 and the verifier of Triton VM rejects it (chapter Obligation Soundness,
 section *The Obligation Rounds*: B ≤ d_y). For a padded height above 2¹⁸, the obligations
 are not direct, and
@@ -1123,5 +1128,6 @@ structures. The AIR relation holds for x̂_j, so C5 holds, and the Rust verifier
 7. Completeness at padded heights below 2¹⁸: the verifier of Triton VM
    rejects a proof of V₂ of such a padded height (section
    [The Protocol](#the-protocol), step 5). An execution of V₂ whose tables all
-   have at most 2¹⁷ rows has no proof. At the workload, the Hash Table
-   has 249,965 rows.
+   have at most 2¹⁷ rows has no proof. At the workload, the largest table, the Hash
+   Table, has 249,965 rows (row 5 of `measurements/avorai-k56.md` of
+   triton-autoresearch).
