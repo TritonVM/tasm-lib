@@ -70,7 +70,7 @@ pub mod record {
     /// write: the PLONK prover supplies it in memory.
     pub const BLINDER: usize = QUOTIENT_VALUE + 3;
 
-    /// The key of the deferred checks, see [`key_code`](super::key_code).
+    /// The key of the deferred checks, see [`super::key_code`].
     pub const KEY: usize = BLINDER + 3;
 
     /// The number of regions of the deferred checks, then their

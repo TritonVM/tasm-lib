@@ -72,6 +72,8 @@ pub const INVERSE_POWERS_SLOT: usize = 5;
 /// BEFORE: _ *aux *main *ws
 /// AFTER:  _ [value: XFieldElement]
 /// ```
+///
+/// [`batching_weights`]: triton_vm::stark::batching_weights
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub struct HornerOfTwoRows;
 
@@ -162,6 +164,8 @@ fn pow_top(exponent: usize) -> Vec<LabelledInstruction> {
 /// [`MAIN_LEAF_WORDS`]; β, β² and β³, for β = α⁻¹, to the slots from
 /// [`INVERSE_POWERS_SLOT`] on; and [`main_accumulator_start`] to
 /// `main_start`.
+///
+/// [`main_accumulator_start`]: triton_vm::stark::main_accumulator_start
 pub fn write_leaf_weights(main_start: BFieldElement) -> Vec<LabelledInstruction> {
     let shift = MAIN_WEIGHT_SHIFT + MAIN_LEAF_WORDS - 1;
     let slot = |s: usize| 3 * s;

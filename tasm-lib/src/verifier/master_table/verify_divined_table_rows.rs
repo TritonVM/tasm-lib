@@ -24,10 +24,12 @@ use crate::verifier::master_table::verify_table_rows::ColumnType;
 /// of a row, `Σ_j m_j·α^(L - 1 - j)` for L = [`MAIN_LEAF_WORDS`], overwrites
 /// the first three words of the row's slot in the list `*table_rows`.
 ///
-/// [`main_accumulator_start`]: triton_vm::stark::main_accumulator_start For the auxiliary table, the
-/// accumulator starts from that value in the slot of the same index in the
-/// list `*main_rows`, so that the value left in the auxiliary row's slot is
-/// the batched value of both rows. The rows in the slots are never read.
+/// For the auxiliary table, the accumulator starts from that value in the
+/// slot of the same index in the list `*main_rows`, so that the value left in
+/// the auxiliary row's slot is the batched value of both rows. The rows in the
+/// slots are never read.
+///
+/// [`main_accumulator_start`]: triton_vm::stark::main_accumulator_start
 #[derive(Debug, Copy, Clone)]
 pub struct VerifyDivinedTableRows {
     pub column_type: ColumnType,
