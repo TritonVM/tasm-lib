@@ -62,7 +62,7 @@ impl BasicSnippet for SafeAdd {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x735acf6209a40abe.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xe0ee391aad1c8f15.into());
         sign_offs
     }
 }

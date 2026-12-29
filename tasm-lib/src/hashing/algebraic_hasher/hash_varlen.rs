@@ -64,7 +64,7 @@ impl BasicSnippet for HashVarlen {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x523c7d1c85e60db4.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x356778a5651b21de.into());
         sign_offs
     }
 }

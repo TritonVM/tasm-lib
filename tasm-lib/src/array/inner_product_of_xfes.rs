@@ -84,7 +84,7 @@ impl BasicSnippet for InnerProductOfXfes {
         let mut sign_offs = HashMap::new();
 
         if self.length == 4 {
-            sign_offs.insert(Reviewer("ferdinand"), 0xc4be498bc4d29eac.into());
+            sign_offs.insert(Reviewer("ferdinand"), 0x6745b8bfc5f8d2c0.into());
         }
 
         sign_offs

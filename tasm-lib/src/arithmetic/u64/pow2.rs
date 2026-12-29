@@ -59,7 +59,7 @@ impl BasicSnippet for Pow2 {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0xe7f3722b6faccddd.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x80f4cda255c23daa.into());
         sign_offs
     }
 }

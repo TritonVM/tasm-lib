@@ -107,7 +107,8 @@ impl BasicSnippet for VerifyTableRows {
             .flat_map(|chunk| triton_asm!(write_mem {chunk.len()}))
             .collect_vec();
         let copy_last_words = if r == 0 {
-            triton_asm!(push { buffer })
+            // _ g g g g p
+            triton_asm!(place 4 push { buffer })
         } else {
             triton_asm!(
                 // _ g g g g p
@@ -128,16 +129,15 @@ impl BasicSnippet for VerifyTableRows {
         );
 
         // One row loop per tree height, with the authentication path unrolled.
-        // The loop hashes the rows inline and ends by comparing the row pointer
+        // The loops share the hashing of a row, which they call, so that the
+        // program holds it once. The loop ends by comparing the row pointer
         // with the end of the rows, so that `recurse_or_return` controls it.
         // ponytail: heights 0..=MAX_HEIGHT cover every domain of the field.
-        let loop_label = |h: usize| format!("{entrypoint}_loop_over_rows_height_{h}");
-        let loop_over_rows = |h: usize| {
-            let loop_over_rows_label = loop_label(h);
-            let auth_path = triton_asm![merkle_step; h];
-            triton_asm!(
-            // Invariant: _ num_leaves *merkle_tree_root *fri_revealed_leaf_index *rows_end *row [mt_root]
-            {loop_over_rows_label}:
+        let hash_row_label = format!("{entrypoint}_hash_row");
+        let hash_row = triton_asm!(
+            // _ num_leaves *mtr *fri *rows_end *row [mt_root]
+            // → _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 node_index [row_digest]
+            {hash_row_label}:
                 sponge_init
                 push 0 push 0 push 0 push 0
                 pick 9
@@ -160,6 +160,16 @@ impl BasicSnippet for VerifyTableRows {
                 sponge_squeeze
                 place 9 place 9 place 9 place 9 place 9
                 pop 5
+                return
+        );
+        let loop_label = |h: usize| format!("{entrypoint}_loop_over_rows_height_{h}");
+        let loop_over_rows = |h: usize| {
+            let loop_over_rows_label = loop_label(h);
+            let auth_path = triton_asm![merkle_step; h];
+            triton_asm!(
+            // Invariant: _ num_leaves *merkle_tree_root *fri_revealed_leaf_index *rows_end *row [mt_root]
+            {loop_over_rows_label}:
+                call {hash_row_label}
                 // _ num_leaves *mtr *fri_next *rows_end *row_next [mt_root] 1 node_index [row_digest]
 
                 {&auth_path}
@@ -266,6 +276,7 @@ impl BasicSnippet for VerifyTableRows {
 
             {&nodes}
             {&loops}
+            {&hash_row}
         )
     }
 }

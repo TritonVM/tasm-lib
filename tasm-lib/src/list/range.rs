@@ -93,7 +93,7 @@ impl BasicSnippet for Range {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0x84e4d31fcc5c656a.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0xb88fcba54621f55e.into());
         sign_offs
     }
 }

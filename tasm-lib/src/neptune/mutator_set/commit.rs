@@ -52,7 +52,7 @@ impl BasicSnippet for Commit {
 
     fn sign_offs(&self) -> HashMap<Reviewer, SignOffFingerprint> {
         let mut sign_offs = HashMap::new();
-        sign_offs.insert(Reviewer("ferdinand"), 0xcaac4b1161de9fe1.into());
+        sign_offs.insert(Reviewer("ferdinand"), 0x6509e05390ccfb4f.into());
         sign_offs
     }
 }

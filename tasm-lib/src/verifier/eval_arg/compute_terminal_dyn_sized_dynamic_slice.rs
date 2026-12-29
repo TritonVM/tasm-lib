@@ -1,10 +1,10 @@
 use triton_vm::prelude::*;
 
+use crate::arithmetic::xfe::mod_pow_u32::XfeModPowU32;
 use crate::prelude::*;
-use crate::verifier::eval_arg::compute_terminal_dyn_sized_dynamic_symbols::ComputeTerminalDynSizedDynamicSymbols;
 
 /// The terminal of an evaluation argument over the `len` symbols that start
-/// at `*first`. Unlike [`ComputeTerminalDynSizedDynamicSymbols`], the symbols
+/// at `*first`. Unlike [`ComputeTerminalDynSizedDynamicSymbols`](super::compute_terminal_dyn_sized_dynamic_symbols::ComputeTerminalDynSizedDynamicSymbols), the symbols
 /// need not be a list: the obligation stream of a claim, for example, is its
 /// field `obligations` without the field size and the list length.
 ///
@@ -34,34 +34,102 @@ impl BasicSnippet for ComputeTerminalDynSizedDynamicSlice {
     }
 
     fn code(&self, library: &mut Library) -> Vec<LabelledInstruction> {
-        // ponytail: reuses the loop of the list variant through its label;
-        // give the loop a snippet of its own if a third caller appears
-        let list_variant = library.import(Box::new(ComputeTerminalDynSizedDynamicSymbols));
-        let loop_label = format!("{list_variant}_loop");
+        // terminal = α^len·(initial + β·Σ_i s_i·β^i) for β = 1/α, by Horner's
+        // rule at β over the symbols from the last: `b_horner3` reads three
+        // symbols from the highest address down. Twelve at a time, then three
+        // at a time, then one at a time.
+        let entrypoint = self.entrypoint();
+        let pow = library.import(Box::new(XfeModPowU32));
+        let blocks = format!("{entrypoint}_blocks");
+        let threes = format!("{entrypoint}_threes");
+        let singles = format!("{entrypoint}_singles");
+        let general = format!("{entrypoint}_general");
+        let zero = format!("{entrypoint}_zero");
 
         triton_asm!(
-            {self.entrypoint()}:
-                // _ [challenge] [initial] *first len
-                dup 1
-                add
-                // _ [challenge] [initial] *first (*last + 1)
-                place 4
-                place 4
-                // _ [challenge] *first (*last + 1) [initial]
-
-                call {loop_label}
-                // _ [challenge] (*last + 1) (*last + 1) [acc]
-
-                swap 5
-                pop 1
-                swap 5
-                pop 1
-                swap 5
-                pop 1
-                pop 2
-                // _ [acc]
-
+            {entrypoint}:
+                // _ [α] [initial] *first len; α = 0 has no inverse
+                dup 7 dup 7 dup 7
+                push 0 eq swap 1 push 0 eq mul swap 1 push 0 eq mul
+                push 1 swap 1
+                skiz call {zero}
+                skiz call {general}
                 return
+
+            // the terminal for α = 0: the last symbol, or initial if there is none
+            {zero}:
+                pop 1
+                dup 0 push 0 eq
+                pick 2 pick 2 add addi -1 read_mem 1 pop 1
+                // _ [α] [initial] e s, e = [len = 0]
+                push 1 dup 2 push -1 mul add mul
+                place 4
+                xb_mul
+                pick 3 add
+                pick 3 pop 1 pick 3 pop 1 pick 3 pop 1
+                push 0
+                return
+
+            {general}:
+                push 12 dup 1 div_mod swap 1 pop 1
+                dup 2 add addi -1
+                // _ [α] [initial] *first len end12
+                dup 8 dup 8 dup 8 x_invert
+                dup 2 dup 2 dup 2 dup 2 dup 2 dup 2 xx_mul
+                dup 5 dup 5 dup 5 xx_mul
+                pick 5 pick 5 pick 5
+                dup 2 dup 2 dup 2 dup 2 dup 2 dup 2 xx_mul
+                pick 5 pick 5 pick 5
+                push 0 push 0 push 0
+                dup 14 dup 14 add addi -1
+                // _ [α] [initial] *first len end [β³] [β²] [β] [acc] ptr
+                call {blocks}
+                // end3 = end12 - 3·⌊(len mod 12)/3⌋
+                push 12 dup 15 div_mod swap 1 pop 1
+                push 3 swap 1 div_mod pop 1
+                push -3 mul dup 1 add
+                swap 14 pop 1
+                call {threes}
+                // end1 = end3 - len mod 3 = *first - 1
+                push 3 dup 15 div_mod swap 1 pop 1
+                push -1 mul dup 1 add
+                swap 14 pop 1
+                call {singles}
+                pop 1
+                // _ [α] [initial] *first len end [β³] [β²] [β] [R]
+                dup 5 dup 5 dup 5 xx_mul
+                place 12 place 12 place 12
+                pop 5 pop 5
+                // _ [α] [initial] *first len [β·R]
+                pick 4 pop 1
+                pick 6 pick 6 pick 6 xx_add
+                // _ [α] len [initial + β·R]
+                pick 6 pick 6 pick 6
+                pick 6 place 3
+                call {pow}
+                xx_mul
+                return
+
+            {blocks}:
+                dup 0 dup 14 eq skiz return
+                b_horner3 b_horner3 b_horner3 b_horner3
+                recurse
+
+            {threes}:
+                dup 0 dup 14 eq skiz return
+                b_horner3
+                recurse
+
+            // _ end [β³] [β²] [β] [acc] ptr → _ end [β³] [β²] [β] [acc·β + s] (ptr - 1)
+            {singles}:
+                dup 0 dup 14 eq skiz return
+                read_mem 1
+                place 4
+                pick 3 pick 3 pick 3
+                dup 7 dup 7 dup 7 xx_mul
+                pick 3 add
+                pick 3
+                recurse
         )
     }
 }
